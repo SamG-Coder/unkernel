@@ -27,7 +27,6 @@
 // with the Wisp network only.
 import "@wterm/dom/src/terminal.css";
 import { WTerm } from "@wterm/dom";
-import { prefetchApkIndexes } from "./apk.ts";
 import { autoHide } from "./autohide.ts";
 import { AUTO_SUSPEND_HOLD_MS, AutoSuspend, AutoSuspendSkip, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, allowLeave, autoSuspendLabel, pageLeaving, quietStart, resumeAskedFor, resumeChoice, resumedNote, sessionRoom, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
 import { CPUS_ONCE_KEY, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, vkAdapterBlocker } from "./config.ts";
@@ -39,7 +38,6 @@ import { KW } from "./kw.ts";
 import { showcaseFromUrl, waitPort } from "./launcher.ts";
 import { browserNet, browserNetSpec } from "./net.ts";
 import { openCommand } from "./open.ts";
-import { store } from "./prefs.ts";
 import { attachPreview, closePreview, openPreview, previewState, previewSupported, previewUrl } from "./preview.ts";
 import { isRunning, isStopped, ui$ } from "./store.ts";
 import { currentTerminal } from "./termtabs.ts";
@@ -49,15 +47,11 @@ import { dropLegacyScope } from "./sw.ts";
 import { clearResumeRequest, setResumeRequest, takeResumeRequest } from "./ui.ts";
 import { createTerminals, ctrlCInterrupts, pasteText, setTermFont, termText, TERM_OPTIONS } from "./wterms.ts";
 import { attachWayland, waylandApi } from "./wayland.ts";
-import { attachTailscale, onTailscaleEvent, tailscaleCheck, tailscaleSpec } from "./tailscale.ts";
-import { attachSerial } from "./serial.ts";
-import { attachBluetooth } from "./bluetooth.ts";
-import { attachUsb } from "./usb.ts";
-import { cameraIn, micIn, soundOut } from "./media.ts";
+import { micIn, soundOut } from "./media.ts";
 import {
-	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createKernel,dataDiskInfo, fenceDataDisk, loadKernelModule, openDistroDisk, opfsAvailable, serveWasiPrograms, snapshotDiskMismatch,
+	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createKernel, dataDiskInfo, fenceDataDisk, loadKernelModule, openDistroDisk, opfsAvailable, snapshotDiskMismatch,
 	type BlockDevice, type DataDiskBackend, type DistroDisk, type BootProgress, type DiskSpec, type DiskState, type DownloadProgress, type Kernel, type KernelHandle, type KernelSnapshot, type SnapshotHoldDecision,
-	type CameraColour, type GlStats, type VirglTotals,
+	type GlStats, type VirglTotals,
 } from "./sdk.ts";
 
 /** The virtio-gpu device's 3D counters (vm.gl.stats.gpu). */
@@ -66,17 +60,6 @@ type GpuRendererStats = NonNullable<GlStats["gpu"]>;
 /** An error tagged with what failed (fetch, compile, memory, boot) and the boot stage it belongs to. */
 type StageError = Error & { kind?: string; stageId?: string };
 const tag = (e: unknown, kind: string, stageId: string): StageError => Object.assign(e instanceof Error ? e : new Error(String(e)), { kind, stageId });
-
-/** The camera's colour space as a load before saw it (`kw.camera-colour`, createCamera's onColorSpace), or null. */
-function cameraColour(): CameraColour | null {
-	try {
-		const c = JSON.parse(store("camera-colour") ?? "null") as CameraColour | null;
-		const str = (v: unknown) => v === null || typeof v === "string";
-		return c && str(c.primaries) && str(c.transfer) && str(c.matrix) && (c.fullRange === null || typeof c.fullRange === "boolean") ? c : null;
-	} catch {
-		return null;
-	}
-}
 
 /** How long the toast after a resume ("Resumed the session suspended …", sayResumed()) shows. */
 const RESUMED_TOAST_MS = 5000;
@@ -160,8 +143,6 @@ export function start(): void {
 	const distroRef = distro ? { name: distro.name, url: distro.url } : null;
 	/** Inline: the distro image, opened ahead (the snapshot's first disk, for the resume check). */
 	let distroDisk: DistroDisk | null = null;
-	/** Only Alpine has apk and the index the page pushes (apk.ts). */
-	const alpine = cfg.guest === "alpine";
 
 	// A key typed for the guest (into a terminal, or the display), seen ahead of display.ts's routing,
 	// which keeps the display's keys to itself: it ends a pause by hand and drops the notification that
@@ -677,8 +658,6 @@ export function start(): void {
 	KW.ready = () => guestReady;
 	// ?showcase: the scripted tour of the demos (launcher.ts).
 	void guestReady.then(showcaseFromUrl, () => {});
-	// Fresh apk indexes, fetched by the page over Wisp and pushed in once user space runs (apk.ts).
-	if (cfg.net && alpine) void guestReady.then((vm) => prefetchApkIndexes(vm, { servers: cfg.wisp, log: (m) => ui.log(m, "h") }), () => {});
 	// What the base booted (/run/kw-base: the image id, the upper layer), for the
 	// Environment rows, About and diagnostics.
 	void guestReady.then(showBase, () => {});
@@ -927,23 +906,17 @@ export function start(): void {
 	 */
 	let shm = cfg.shm;
 	let shmOwn: boolean | null = null;
-	/** The camera (kwcam): on unless ?cam=0, and for a resume the session's, as kwshm. */
-	let cam = cfg.cam;
-	let camOwn: boolean | null = null;
-	const sessionDevices = (): SessionDevices => ({ display: cfg.display, sound: cfg.sound, mic: cfg.mic, cam, net: cfg.net, data: cfg.data, gl: cfg.gl, gpu: cfg.gpu, shm });
+	const sessionDevices = (): SessionDevices => ({ display: cfg.display, sound: cfg.sound, mic: cfg.mic, net: cfg.net, data: cfg.data, gl: cfg.gl, gpu: cfg.gpu, shm });
 	/**
 	 * The devices a suspended session is matched against: this load's, except
 	 * that guest GL and its virtio-gpu device follow the session's (it resumes
 	 * with its own; adoptSessionGl()) unless this load's URL names ?gl= or
 	 * ?gpu=, or the session had GL and this load cannot (no WebGL2, no
-	 * renderer, another distro: the distro is matched anyway). So a session
-	 * saved before GL was on by default (no gl, no gpu) still resumes, as it
-	 * was; a fresh boot uses the options. kwshm and the camera always follow
-	 * the session's (a session saved before the camera resumes without one;
-	 * nothing asks for the user's camera until a program streams anyway).
+	 * renderer, another distro: the distro is matched anyway). kwshm always follows
+	 * the session's.
 	 */
 	const sessionDevicesFor = (m: SessionMeta): SessionDevices => {
-		const d = { ...sessionDevices(), shm: !!m.devices.shm, cam: !!m.devices.cam };
+		const d = { ...sessionDevices(), shm: !!m.devices.shm };
 		if (cfg.glFromUrl) return d;
 		const gl = !!m.devices.gl, gpu = !!m.devices.gpu;
 		if (gl && (cfg.glBlocked || !GL_DISTROS.includes(cfg.guest))) return d;
@@ -959,11 +932,6 @@ export function start(): void {
 			shm = !!d.shm;
 			ui.hostLog(`[host] suspended session: resumed ${shm ? "with" : "without"} kwshm (the Wayland desktop), as it was saved; a fresh boot ${cfg.shm ? "has" : "has not"} it`);
 		}
-		if (!!d.cam !== cam) {
-			camOwn = cam;
-			cam = !!d.cam;
-			ui.hostLog(`[host] suspended session: resumed ${cam ? "with" : "without"} the camera, as it was saved; a fresh boot ${cfg.cam ? "has" : "has not"} it`);
-		}
 		if (!!d.gl === cfg.gl && !!d.gpu === cfg.gpu) return;
 		glOwn = { gl: cfg.gl, gpu: cfg.gpu, why: cfg.glWhy };
 		cfg.gl = !!d.gl;
@@ -976,10 +944,6 @@ export function start(): void {
 		if (shmOwn !== null) {
 			shm = shmOwn;
 			shmOwn = null;
-		}
-		if (camOwn !== null) {
-			cam = camOwn;
-			camOwn = null;
 		}
 		if (!glOwn) return;
 		cfg.gl = glOwn.gl;
@@ -1767,9 +1731,6 @@ export function start(): void {
 		};
 		// Several CPUs: the SMP kernel, once a suspended session was offered (below).
 		let loading = smp ? null : load(kernelUrl);
-		// Tailscale: its module loads while the kernel downloads (null: off, blocked, or it did not load).
-		if (cfg.tailscaleWhy) ui.hostLog(`[host] tailscale: off this boot: ${cfg.tailscaleWhy}`);
-		const tailscaleLoading = tailscaleSpec(cfg, (m) => { console.log(m); ui.hostLog(m); });
 		// The image to boot (worker mode: the worker opens it from its URL).
 		if (cfg.distroWhy) {
 			warn(cfg.distroWhy);
@@ -1872,8 +1833,6 @@ export function start(): void {
 		// the SDK's strict HttpBase refuses a changed one) is an I/O error in the guest: say so.
 		let distroReadFailed = false;
 		const log = (m: string) => {
-			// The Tailscale login link is the user's to open, never in a log (Copy diagnostics): whoever opens it adds the node to their tailnet.
-			if (m.startsWith("[tailscale] log in at ")) m = "[tailscale] log in: the link is in Settings, Network";
 			console.log(m);
 			ui.hostLog(m);
 			if (distro && !distroReadFailed && /^\[host\] block: wda op 0 /.test(m)) {
@@ -1929,26 +1888,14 @@ export function start(): void {
 			consoleSize: { cols: term.cols, rows: term.rows },
 			onOutput: consoleWrite, log, onProgress,
 			display: cfg.display ? display.size : false, onDisplay: display.onDisplay, onInput: display.onInput,
-			// The sink and sources are media.ts's, which the Sound and media applet follows.
+			// The sink and source are media.ts's, which the Sound and media applet follows.
 			sound: cfg.sound ? soundOut(log) : false, // Web Audio (js/web/audio.ts), ?sound=0
 			soundIn: cfg.mic ? micIn(log) : false, // the microphone (js/web/audio-in.ts), asked for at the first recording; ?mic=0
-			// the camera (js/web/camera.ts), asked for when a program streams; ?cam=0. Its colour space is kept (`kw.camera-colour`)
-			// so H.264 black frames match the camera's from the first stream of a load on (the stream's VUI stays the same)
-			camera: cam ? cameraIn({ log, colorSpace: cameraColour(), onColorSpace: (c) => store("camera-colour", JSON.stringify(c)) }) : false,
 			vsock: true, // the terminals (wterms.ts: kwtty sessions)
-			onTailscale: onTailscaleEvent, // the node's state (saved), login link and status (tailscale.ts)
-			// /dev/ttyACM0..3, for Web Serial ports attached later (serial.ts); nothing until a program opens one.
-			serial: true,
-			// kwbt, for the adapter chosen in Settings (bluetooth.ts); the guest has no hci0 until one is attached.
-			bluetooth: true,
-			// A USB root hub, for WebUSB devices attached later (usb.ts); nothing until one is.
-			usb: true,
 		};
-		// The network: Wisp (net.ts), as a spec in worker mode or with the Tailscale node (which runs on
-		// this thread in both modes; the SDK bridges its packets to the worker), else a NetStack here.
-		const tailscale = cfg.net ? await tailscaleLoading : null;
-		const netSpec = () => browserNetSpec({ enabled: cfg.net, servers: cfg.wisp, routes: cfg.routes, tailscale: tailscale ?? undefined });
-		// Guest GL on this thread's WebGL2 (Debian, on by default; showGl()), read when the kernel is
+		// The network: Wisp (net.ts), as a spec in worker mode, else a NetStack here.
+		const netSpec = () => browserNetSpec({ enabled: cfg.net, servers: cfg.wisp, routes: cfg.routes });
+		// Guest GL on this thread's WebGL2 (Win32/Debian, on by default; showGl()), read when the kernel is
 		// made: a resumed session keeps its own (adoptSessionGl()). The renderer loads on the guest's
 		// first GL use (?glload=eager: before the boot); with it virtio-gpu, the guest's /dev/dri, 3D on
 		// that renderer (?gpu=0: none).
@@ -1962,12 +1909,9 @@ export function start(): void {
 			gl: cfg.gl && (cfg.glStrictWaits || cfg.glEager ? { ...(cfg.glStrictWaits ? { strictWaits: true } : {}), ...(cfg.glEager ? { eager: true } : {}) } : true),
 			gpu: cfg.gpu,
 			shm,
-			// Guest Vulkan on this thread's WebGPU (Debian, on by default; showVk()): nothing loads
+			// Guest Vulkan on this thread's WebGPU (Win32/Debian, on by default; showVk()): nothing loads
 			// before the guest's first Vulkan instance, and nothing of it is in a snapshot.
 			vk: cfg.vk,
-			// Guest VA-API on this thread's WebCodecs (Debian, on by default, ?va=0: off): nothing is
-			// asked of WebCodecs before the guest's first VA-API connection, nothing is in a snapshot.
-			va: cfg.va,
 		});
 		// A session on this load's CPU count (another: offerResumeCpus(), above).
 		const resume = await offerResume(session, dataDisks);
@@ -1996,7 +1940,7 @@ export function start(): void {
 					})
 					: createKernel({
 						...common, ...glDevices(), kernel: module, disks: dataDisks as BlockDevice[], restore, distro: distroDisk ?? undefined,
-						net: tailscale ? netSpec() : browserNet({ enabled: cfg.net, servers: cfg.wisp, routes: cfg.routes, log }), // Wisp (net.ts)
+						net: browserNet({ enabled: cfg.net, servers: cfg.wisp, routes: cfg.routes, log }), // Wisp (net.ts)
 					});
 			};
 			if (resume) {
@@ -2049,33 +1993,11 @@ export function start(): void {
 		}
 		kernelStarting = false;
 		clearTimeout(workerWatchdog);
-		// The guest's WASI programs (.wasm files, run by kwwasi over vsock port 1021)
-		// on the page's wasm engine, each in a Web Worker (js/web/wasi.ts).
-		const wasi = vm.vsock ? serveWasiPrograms(vm.vsock, { log }) : undefined;
-		void vm.exited.then(() => { vmExited = true; wasi?.close(); });
+		void vm.exited.then(() => { vmExited = true; });
 		g.vm = vm;
 		KW.vm = vm;
-		// The Tailscale node's status (Settings, Network) and its Environment row, from its events.
-		attachTailscale(vm, cfg);
-		if (cfg.tailscaleParam) {
-			let shown = "";
-			const row = () => {
-				const c = tailscaleCheck(ui$().get().tailscale);
-				if (c.r + c.value + c.note === shown) return;
-				shown = c.r + c.value + c.note;
-				ui.check("tailscale", "Tailscale", c.r, c.value, c.note);
-			};
-			row();
-			ui$().subscribe(row);
-		}
 		// The guest preview (preview.ts) relays /vm/<id>/<port>/ to vm.fetch().
 		attachPreview(vm);
-		// Serial devices (serial.ts): the Web Serial ports allowed before, and Connect in Settings.
-		attachSerial(vm, (l) => ui.hostLog(l));
-		// Bluetooth (bluetooth.ts): the chosen adapter as the guest's hci0, and Add device in Settings.
-		attachBluetooth(vm, (l) => ui.hostLog(l));
-		// USB devices (usb.ts): the WebUSB devices allowed before, and Connect in Settings.
-		attachUsb(vm, (l) => ui.hostLog(l));
 		// Wayland apps (wayland.ts): wland's relay connects to vsock port 1023 when the guest's first Wayland app starts.
 		const stopWayland = attachWayland(vm, (l) => ui.hostLog(l));
 		KW.wayland = waylandApi;

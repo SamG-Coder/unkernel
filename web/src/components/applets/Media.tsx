@@ -1,51 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The Sound and media applet (#tb-media, its panel #tb-media-panel): the
-// guest's sound output, microphone and camera (media.ts: the SDK's sink and
-// sources this boot, and what they report as it happens), above all the
-// sign that the guest uses one of them now.
-// - The item: a speaker, dim without a sound card this boot, with its waves
-//   while the guest plays sound (AudioOut.playing: the stream runs with more
-//   than silence; a sound server's zeros do not count), crossed while muted.
-//   While a program has the microphone or the camera open, its glyph follows
-//   the speaker: with a dot while the host stream is live and the guest gets
-//   it (the microphone's orange, AudioIn "running" or "waiting"; the
-//   camera's green, Camera "running"), without one, fainter, while the
-//   browser asks or the guest gets silence or black frames. Shown under sm
-//   too while one is open, else from sm up only. The tooltip says in one
-//   line what is in use.
-// - The panel (no polling of its own beyond a re-read of the SDK's figures
-//   every INTERVAL ms while it is open): the pill (Mic and camera on,
-//   Microphone on, Camera on, in the dot's tone; else Click to play while
-//   the browser holds the sound until a gesture, Playing, Muted, Idle, Off,
-//   No Web Audio), then a section each:
-//   - Sound: its state (#tb-media-sound-state), a Mute switch
-//     (#tb-media-mute, role switch, the whole row: at once, kept as
-//     `kw.sound-muted`), the guest's stream format, the page's output
-//     (rate, AudioWorklet or scheduled buffers), queued and underruns.
-//   - Microphone and Camera: the state (#tb-media-mic-state,
-//     #tb-media-cam-state), what the browser lets the site do (the
-//     Permissions API where it knows; a warning line while blocked, which
-//     only the site settings undo), the device's name once the browser
-//     gives it, the guest's format and what the host delivers; Allow…
-//     (#tb-media-mic-allow, #tb-media-cam-allow; media.ts allow(), from the
-//     click) where the browser would ask: a program refused (the source asks
-//     again), or nothing on it yet and the site not decided (asked now, let
-//     go at once; Try again for one found unavailable). The device is let
-//     go when the program closes it: the
-//     SDK has no other way to stop it.
-//   - A device off this boot is a quiet line; turning one on or off is a
-//     boot option, left to Settings, Display and sound (the header's
-//     Settings). The header's Monitor is the kernel log, where the sink and
-//     sources log what they do.
-import { useEffect, useReducer, useRef, type ReactNode } from "react";
+// guest's sound output and microphone (media.ts: the SDK's sink and
+// source this boot, and what they report as it happens).
+import { useEffect, useReducer, type ReactNode } from "react";
 import { KW } from "../../kw.ts";
-import { capitalize, fmtFps } from "../../format.ts";
+import { capitalize } from "../../format.ts";
 import { allow, canAllow, mediaDevices, setMuted, useMedia, watchPermissions, type MediaPermission, type MediaView } from "../../media.ts";
 import { SOUND_FORMAT_U8, type KernelHandle, type SoundFormat } from "../../sdk.ts";
 import { INTERVAL } from "../../stats.ts";
 import type { PopoverProps } from "../ControlCenter.tsx";
-import { CameraIcon, MicIcon, SpeakerIcon } from "../icons.tsx";
+import { MicIcon, SpeakerIcon } from "../icons.tsx";
 import { AppletButton, AppletFacts, AppletNote, AppletPanel, AppletSection, ICON, type AppletItemProps, type AppletTone } from "./Applet.tsx";
 
 const ID = "media";
@@ -54,20 +19,18 @@ const ID = "media";
 const opened = (s: string | null) => s !== null && s !== "idle" && s !== "closed";
 /** The host stream is live and the guest gets it. */
 const micLive = (v: MediaView) => v.mic === "running" || v.mic === "waiting";
-const camLive = (v: MediaView) => v.cam === "running";
 
-/** What the microphone or the camera does, in a few words (the panel's line and the tooltip's). */
-function captureWords(kind: "mic" | "cam", v: MediaView): string {
-	const s = kind === "mic" ? v.mic : v.cam, what = kind === "mic" ? "microphone" : "camera", gets = kind === "mic" ? "records silence" : "gets black frames";
-	switch (s) {
+/** What the microphone does, in a few words (the panel's line and the tooltip's). */
+function captureWords(v: MediaView): string {
+	switch (v.mic) {
 		case null: return "off this boot";
-		case "asking": return `a program wants the ${what}: the browser asks you`;
-		case "waiting": return `allowed; it starts at the next click, tap or key press`;
-		case "running": return kind === "mic" ? "a program records the microphone" : "a program gets the camera";
-		case "denied": return `refused: the program ${gets}`;
-		case "unavailable": return `none found or it failed: the program ${gets}`;
+		case "asking": return "a program wants the microphone: the browser asks you";
+		case "waiting": return "allowed; it starts at the next click, tap or key press";
+		case "running": return "a program records the microphone";
+		case "denied": return "refused: the program records silence";
+		case "unavailable": return "none found or it failed: the program records silence";
 		case "closed": return "closed";
-		default: return v[kind === "mic" ? "micAsking" : "camAsking"] ? "asking the browser" : "no program uses it";
+		default: return v.micAsking ? "asking the browser" : "no program uses it";
 	}
 }
 
@@ -82,21 +45,16 @@ function soundWords(v: MediaView): string {
 
 /** The item's tooltip: one line on what is in use. */
 function summary(v: MediaView): string {
-	const live = [micLive(v) && "the microphone", camLive(v) && "the camera"].filter(Boolean).join(" and ");
 	const parts: string[] = [];
-	if (live) parts.push(`In use by the guest: ${live}`);
-	if (opened(v.mic) && !micLive(v)) parts.push(`Microphone: ${captureWords("mic", v)}`);
-	if (opened(v.cam) && !camLive(v)) parts.push(`Camera: ${captureWords("cam", v)}`);
+	if (micLive(v)) parts.push("In use by the guest: the microphone");
+	if (opened(v.mic) && !micLive(v)) parts.push(`Microphone: ${captureWords(v)}`);
 	if (!parts.length || v.playing) parts.push(`Sound: ${soundWords(v)}`);
 	return parts.join("; ");
 }
 
 /** The pill: what is in use, in its dot's tone, else the sound's state. */
 function pill(v: MediaView): { state: string; tone: AppletTone } {
-	const m = micLive(v), c = camLive(v);
-	if (m && c) return { state: "Mic and camera on", tone: "warn" };
-	if (m) return { state: "Microphone on", tone: "warn" };
-	if (c) return { state: "Camera on", tone: "ok" };
+	if (micLive(v)) return { state: "Microphone on", tone: "warn" };
 	if (v.sound === null) return { state: "Off", tone: "off" };
 	if (v.sound === "unavailable") return { state: "No Web Audio", tone: "warn" };
 	if (v.sound === "waiting") return { state: "Click to play", tone: "pending" };
@@ -104,26 +62,24 @@ function pill(v: MediaView): { state: string; tone: AppletTone } {
 	return { state: v.muted ? "Muted" : "Idle", tone: "off" };
 }
 
-/** A capture glyph in the bar: the dot while live (theme tokens: warn is the microphone's orange, ok the camera's green). */
-function Glyph({ kind, live }: { kind: "mic" | "cam"; live: boolean }) {
+/** A capture glyph in the bar: the dot while live. */
+function Glyph({ live }: { live: boolean }) {
 	const cls = `[filter:drop-shadow(var(--tb-shadow))] [stroke-width:2.25] ${live ? "" : "opacity-60"}`;
 	return (
-		<span aria-hidden="true" data-media={kind} data-live={live || undefined} className="relative flex flex-none">
-			{kind === "mic" ? <MicIcon size={ICON} className={cls} /> : <CameraIcon size={ICON} className={cls} />}
-			{live && <span className={`absolute -top-0.5 -right-0.5 size-[7px] rounded-full ring-1 ring-black/30 ${kind === "mic" ? "bg-warn" : "bg-ok"}`} />}
+		<span aria-hidden="true" data-media="mic" data-live={live || undefined} className="relative flex flex-none">
+			<MicIcon size={ICON} className={cls} />
+			{live && <span className="absolute -top-0.5 -right-0.5 size-[7px] rounded-full bg-warn ring-1 ring-black/30" />}
 		</span>
 	);
 }
 
 export function MediaItem(props: AppletItemProps) {
 	const v = useMedia();
-	const mic = opened(v.mic), cam = opened(v.cam);
-	const capturing = mic || cam;
+	const mic = opened(v.mic);
 	return (
-		<AppletButton id={ID} title={summary(v)} wide={!capturing} off={v.sound === null && !capturing} className={capturing ? "gap-1" : ""} {...props}>
-			<SpeakerIcon size={ICON} waves={v.playing} muted={v.muted} className={v.sound === null && capturing ? "opacity-60" : undefined} />
-			{mic && <Glyph kind="mic" live={micLive(v)} />}
-			{cam && <Glyph kind="cam" live={camLive(v)} />}
+		<AppletButton id={ID} title={summary(v)} wide={!mic} off={v.sound === null && !mic} className={mic ? "gap-1" : ""} {...props}>
+			<SpeakerIcon size={ICON} waves={v.playing} muted={v.muted} className={v.sound === null && mic ? "opacity-60" : undefined} />
+			{mic && <Glyph live={micLive(v)} />}
 		</AppletButton>
 	);
 }
@@ -189,16 +145,15 @@ function SoundSection({ v }: { v: MediaView }) {
 	);
 }
 
-/** Allow… for the microphone or the camera, where the browser would ask (media.ts canAllow()). */
-function AllowButton({ kind, v }: { kind: "mic" | "cam"; v: MediaView }) {
-	if (!canAllow(kind, v)) return null;
-	const what = kind === "mic" ? "microphone" : "camera";
-	const s = kind === "mic" ? v.mic : v.cam;
+/** Allow… for the microphone, where the browser would ask (media.ts canAllow()). */
+function AllowButton({ v }: { v: MediaView }) {
+	if (!canAllow("mic", v)) return null;
+	const s = v.mic;
 	return (
-		<button id={`tb-media-${kind}-allow`} type="button" className="btn btn-sm flex-none self-start pointer-coarse:h-9"
-			title={s === "idle" ? `Let this site use the ${what} now (the browser asks; it is let go at once), so a program later is not held up`
-				: `Ask the browser for the ${what} again, for the program that has it open`}
-			onClick={() => allow(kind)}>{s === "unavailable" ? "Try again" : "Allow…"}</button>
+		<button id="tb-media-mic-allow" type="button" className="btn btn-sm flex-none self-start pointer-coarse:h-9"
+			title={s === "idle" ? "Let this site use the microphone now (the browser asks; it is let go at once), so a program later is not held up"
+				: "Ask the browser for the microphone again, for the program that has it open"}
+			onClick={() => allow("mic")}>{s === "unavailable" ? "Try again" : "Allow…"}</button>
 	);
 }
 
@@ -211,40 +166,14 @@ function MicSection({ v }: { v: MediaView }) {
 	const st = mic.stats(), f = vm()?.soundIn?.state.format, live = micLive(v);
 	return (
 		<AppletSection title="Microphone" aside={live ? undefined : permWords(v.micPerm)}>
-			<StateLine id="tb-media-mic-state" dot={live ? "warn" : undefined} warn={v.mic === "denied" || v.mic === "unavailable"}>{capitalize(captureWords("mic", v))}</StateLine>
+			<StateLine id="tb-media-mic-state" dot={live ? "warn" : undefined} warn={v.mic === "denied" || v.mic === "unavailable"}>{capitalize(captureWords(v))}</StateLine>
 			<AppletFacts items={[
 				!!st.device && ["Device", st.device],
 				opened(v.mic) && f && ["Guest records", fmtStream(f)],
 				live && st.sampleRate > 0 && ["Capture", `${kHz(st.sampleRate)}, ${st.mode === "ring" ? "shared ring" : "messages"}`],
 			]} />
 			{v.micPerm === "denied" && <Blocked what="microphone" />}
-			<AllowButton kind="mic" v={v} />
-		</AppletSection>
-	);
-}
-
-function CamSection({ v }: { v: MediaView }) {
-	const cam = mediaDevices().cam;
-	const prev = useRef<{ n: number; t: number } | null>(null);
-	if (v.cam === null || !cam) return <AppletSection title="Camera"><AppletNote>Off this boot (Settings, Display and sound).</AppletNote></AppletSection>;
-	const st = cam.stats(), f = vm()?.camera?.format, live = camLive(v);
-	// Camera frames converted or encoded for the guest a second, since the last render (the panel re-renders every INTERVAL ms).
-	const frames = st.converted, now = performance.now();
-	const p = prev.current;
-	const fps = live && p && now - p.t > 500 && frames >= p.n ? ((frames - p.n) * 1000) / (now - p.t) : null;
-	if (!p || now - p.t > 500) prev.current = { n: frames, t: now };
-	return (
-		<AppletSection title="Camera" aside={live ? undefined : permWords(v.camPerm)}>
-			<StateLine id="tb-media-cam-state" dot={live ? "ok" : undefined} warn={v.cam === "denied" || v.cam === "unavailable"}>{capitalize(captureWords("cam", v))}</StateLine>
-			<AppletFacts items={[
-				!!st.device && ["Device", st.device],
-				opened(v.cam) && f && ["Guest stream", `${f.pixelFormat} ${f.width}×${f.height}, ${f.fps} fps`],
-				live && st.trackWidth > 0 && ["Camera gives", `${st.trackWidth}×${st.trackHeight}`],
-				fps != null && ["Frames", fmtFps(fps)],
-				["H.264", st.h264 ? "offered (the browser encodes)" : "not offered"],
-			]} />
-			{v.camPerm === "denied" && <Blocked what="camera" />}
-			<AllowButton kind="cam" v={v} />
+			<AllowButton v={v} />
 		</AppletSection>
 	);
 }
@@ -260,8 +189,6 @@ export function MediaPanel(props: PopoverProps) {
 			<SoundSection v={v} />
 			<Rule />
 			<MicSection v={v} />
-			<Rule />
-			<CamSection v={v} />
 		</AppletPanel>
 	);
 }

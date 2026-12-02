@@ -233,10 +233,10 @@ export interface DistroEntry {
 	imageId?: string;
 }
 
-/** The images offered, debian first. */
+/** The images offered, win32 first. */
 export const DISTROS_OFFERED: readonly DistroEntry[] = DISTROS;
 /** The ?distro= default. */
-export const DEFAULT_DISTRO = DISTROS_OFFERED.find((d) => d.name === "debian")?.name ?? DISTROS_OFFERED[0]?.name ?? "none";
+export const DEFAULT_DISTRO = DISTROS_OFFERED.find((d) => d.name === "win32")?.name ?? DISTROS_OFFERED[0]?.name ?? "none";
 
 /**
  * Plain-HTTP hosts the guest's network answers with fetch() (net.ts), each
@@ -245,20 +245,11 @@ export const DEFAULT_DISTRO = DISTROS_OFFERED.find((d) => d.name === "debian")?.
  */
 export const DEFAULT_ROUTES: Readonly<Record<string, string>> = Object.freeze({
 	"deb.debian.org": "https://mirror.unkernel.dev/deb",
-	// The mirror's other paths, under its own name: /github/OWNER/REPO/releases/download/TAG/ASSET
-	// (llama.cpp's and Ollama's) and /ollama/v2/library/NAME/{manifests/TAG,blobs/sha256:HEX}
-	// (Ollama's registry), which the llama.cpp and Ollama apps' scripts ask first (apps/agents), and
-	// /claude, /nodejs, /opencode, /astral and /github/astral-sh/uv, which the install shim asks
-	// first where the name resolves to a routed address (guest/base/rootfs/usr/lib/kw/shim).
-	// And /ppa/OWNER/PPA/ubuntu and /ports/ubuntu-ports (Launchpad's and ports.ubuntu.com's dists
-	// and pool, arm64 and all), which VLC's script asks first likewise (apps/media/vlc.ts).
 	"mirror.unkernel.dev": "https://mirror.unkernel.dev",
-	// Ladybird's apt repository (apps/browsers/ladybird.ts), as Debian's.
-	"apt.ladybird.org": "https://mirror.unkernel.dev/ladybird",
 });
 
 /** The project's source, linked from About and the boot notes. */
-export const REPO = "https://github.com/pithings/unkernel";
+export const REPO = "https://github.com/SamG-Coder/unkernel";
 
 /** The data disk's default size in GiB (the template's), also the smallest. */
 export const DATA_SIZE_DEFAULT = 4;
@@ -298,7 +289,7 @@ export const DEFAULT_CMDLINE = "console=hvc0 rdinit=/init";
 /** localStorage: the saved settings (the header above), a JSON object of strings. */
 export const SETTINGS_KEY = "kw.settings";
 /** The settings' names. ?net=0 is read as ?wisp=0 and never saved. */
-export const SETTING_NAMES: readonly string[] = ["mem", "append", "net", "wisp", "jit", "verbose", "display", "sound", "mic", "cam", "data", "datasize", "distro", "root", "worker", "shared", "cpus", "autosuspend", "askleave", "gl", "vk", "tailscale", "tsserver", "tsserverkey", "tshost"];
+export const SETTING_NAMES: readonly string[] = ["mem", "append", "net", "wisp", "jit", "verbose", "display", "sound", "mic", "data", "datasize", "distro", "root", "worker", "shared", "cpus", "autosuspend", "askleave", "gl", "vk"];
 
 /** The saved settings ({} where there are none or localStorage refuses). */
 export function loadSettings(): Record<string, string> {
@@ -354,23 +345,6 @@ export interface Config {
 	wisp: string[] | null;
 	/** Plain-HTTP hosts answered with fetch(): DEFAULT_ROUTES, or null with ?routes=0. */
 	routes: Record<string, string> | null;
-	/** The Tailscale option (?tailscale=1; off by default). */
-	tailscaleParam: boolean;
-	/** This load joins a tailnet (the option, with the network, where tailscaleBlocker() allows): the spec's parts that are settings, else null. */
-	tailscale: TailscaleSettings | null;
-	/** Why this load does not join although the option asks for it (no network, a login server it cannot reach), or null. */
-	tailscaleWhy: string | null;
-	/**
-	 * The URL's Tailscale settings where they would turn it on or change its
-	 * login server or key against the saved settings: not applied, and
-	 * Tailscale stays off this load (tailscale.ts asks the user; the
-	 * options show the saved settings), else null.
-	 */
-	tailscaleAsk: { server: string; settings: Record<string, string> } | null;
-	/** ?tsserver=, ?tsserverkey=, ?tshost= as given ("" for none). */
-	tsServer: string;
-	tsServerKey: string;
-	tsHost: string;
 	/** kwemu's JIT tier (?jit=0 turns it off). */
 	jit: boolean;
 	/** A display, /dev/fb0 (on unless ?display=0). */
@@ -379,8 +353,6 @@ export interface Config {
 	sound: boolean;
 	/** Capture on the sound card from the microphone (on unless ?mic=0; only with the sound card). */
 	mic: boolean;
-	/** A camera (kwcam, /dev/video0) showing the user's camera (on unless ?cam=0). */
-	cam: boolean;
 	/** Attach the data disk (?data=0 turns it off). */
 	data: boolean;
 	/** The data disk's size in GiB (?datasize=; DATA_SIZE_DEFAULT): openDataDisk()'s `size`. */
@@ -459,8 +431,6 @@ export interface Config {
 	shm: boolean;
 	/** The Wayland desktop shows GPU apps' buffers by resource and Vulkan apps' external buffers (wayland.ts): unless ?wlgpu=0 (this load's URL only). */
 	wlGpu: boolean;
-	/** Guest VA-API (the SDK's createKernel({ va })): on Debian where the page's thread has WebCodecs' VideoDecoder, unless ?va=0 (this load's URL only); ?va=cpu: video processing on the CPU. */
-	va: boolean | { upload: "cpu" };
 	/** Ask before the page is closed or left while a used machine runs (?askleave=0: never). */
 	askLeave: boolean;
 	/** A touch device or a mobile user agent. */
@@ -471,63 +441,8 @@ export interface Config {
 	fontSize: number;
 }
 
-/** The Tailscale settings (never the auth key or the node's keys: tailscale.ts keeps those). */
-export interface TailscaleSettings {
-	/** The login server, or undefined for Tailscale's. */
-	controlURL?: string;
-	/** Its public key ("mkey:<hex>"), or undefined to fetch it (GET /key). */
-	controlPublicKey?: string;
-	/** The node's host name, or undefined for the SDK's default. */
-	hostname?: string;
-}
-
-/** Tailscale's coordination server, the SDK's default (the login server field's placeholder). */
-export const TAILSCALE_DEFAULT_SERVER = "https://controlplane.tailscale.com";
-/** The SDK's default host name for the node. */
-export const TAILSCALE_DEFAULT_HOST = "unkernel";
-
-/** The login server a ?tsserver= value names, as the page compares and keys them: its origin ("" is Tailscale's). */
-export function tailscaleServerOrigin(server: string): string {
-	try {
-		const u = new URL(server.trim() || TAILSCALE_DEFAULT_SERVER);
-		return u.protocol === "http:" || u.protocol === "https:" ? u.origin : server.trim();
-	} catch {
-		return server.trim();
-	}
-}
-
-/** The Tailscale settings that the URL alone may not change (Config.tailscaleAsk). */
-const TS_GUARDED = ["tailscale", "tsserver", "tsserverkey"];
-
-/** Hosts a browser lets an https page reach over plain http and ws (potentially trustworthy origins). */
-const isLoopback = (h: string) => /^(localhost|.+\.localhost|127(\.\d{1,3}){3}|\[::1\])$/i.test(h);
-
-/**
- * Why this page cannot join a tailnet through `server` (the login server,
- * "" for Tailscale's) with that server key ("" for none), or null: not an
- * http(s) URL, plain http from an https page (the browser blocks the page's
- * request for the server's key and its WebSockets to the server and to a
- * DERP server it embeds as mixed content; loopback hosts excepted), or a
- * key that is not "mkey:" and 64 hex digits.
- */
-export function tailscaleBlocker(server: string, key: string, pageProtocol: string = location.protocol): string | null {
-	if (server) {
-		let u: URL;
-		try {
-			u = new URL(server);
-		} catch {
-			return `the login server ${server} is not a URL`;
-		}
-		if (u.protocol !== "http:" && u.protocol !== "https:") return `the login server ${server} is not an http(s) URL`;
-		if (pageProtocol === "https:" && u.protocol === "http:" && !isLoopback(u.hostname))
-			return `this page is https and the login server ${server} plain http, which browsers block (mixed content): give its https URL`;
-	}
-	if (key && !/^mkey:[0-9a-f]{64}$/i.test(key)) return "the login server key is not mkey: and 64 hex digits";
-	return null;
-}
-
-/** The distros whose Mesa has the virgl driver (Alpine's has none). */
-export const GL_DISTROS: readonly string[] = ["debian"];
+/** The distros whose Mesa has the virgl driver. */
+export const GL_DISTROS: readonly string[] = ["win32", "debian"];
 
 /** The GL option's default: on where the display is (?display=0: off). */
 export function glDefault(display: boolean): boolean {
@@ -546,8 +461,8 @@ export function glBlocker(): string | null {
 	return null;
 }
 
-/** The distros the page offers guest Vulkan on (Debian's loader and vulkan-tools; Alpine is untested). */
-export const VK_DISTROS: readonly string[] = ["debian"];
+/** The distros the page offers guest Vulkan on (Win32 / Debian). */
+export const VK_DISTROS: readonly string[] = ["win32", "debian"];
 
 /**
  * Why this page cannot offer guest Vulkan, or null: no translator in the
@@ -715,24 +630,6 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	const vkParam = vkAsked ? params.get("vk") === "1" : true;
 	const vkBlocked = vkBlocker();
 	const vkWhy = !vkParam ? null : vkBlocked ?? (VK_DISTROS.includes(distro?.name ?? "none") ? null : `guest Vulkan needs ${VK_DISTROS.join(" or ")}, not ${distro?.name ?? "the base shell"}`);
-	// Tailscale: off by default, and only with the network. The URL may turn it off, but turning it
-	// on or changing its login server or key needs the user (tailscaleAsk): such a load starts no node.
-	const tsOn = (p: { get(k: string): string | null }) => p.get("tailscale") === "1";
-	const tsTarget = (p: { get(k: string): string | null }) => `${tailscaleServerOrigin(p.get("tsserver") ?? "")} ${(p.get("tsserverkey") ?? "").trim()}`;
-	const savedParams = new URLSearchParams(saved);
-	let tailscaleAsk: Config["tailscaleAsk"] = null;
-	if (tsOn(params) && TS_GUARDED.some((k) => url.has(k)) && (!tsOn(savedParams) || tsTarget(params) !== tsTarget(savedParams))) {
-		tailscaleAsk = { server: (params.get("tsserver") ?? "").trim(), settings: Object.fromEntries([...TS_GUARDED, "tshost"].flatMap((k) => (params.has(k) ? [[k, params.get(k)!]] : []))) };
-		for (const k of TS_GUARDED) {
-			if (savedParams.has(k)) params.set(k, savedParams.get(k)!);
-			else params.delete(k);
-		}
-	}
-	const tailscaleParam = params.get("tailscale") === "1";
-	const tsServer = (params.get("tsserver") ?? "").trim().replace(/\/+$/, "");
-	const tsServerKey = (params.get("tsserverkey") ?? "").trim();
-	const tsHost = (params.get("tshost") ?? "").trim();
-	const tailscaleWhy = !tailscaleParam ? null : wispParam === "0" ? "the network is off" : tailscaleBlocker(tsServer, tsServerKey);
 	// The data disk's store: this load's URL only (not a setting).
 	const store = datastoreFor(url.get("datastore"), workerParam || cpus > 1);
 	return {
@@ -754,21 +651,10 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		net: wispParam !== "0",
 		wisp: wisp?.length ? wisp : null,
 		routes: url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES },
-		tailscaleParam,
-		// Not started at all while the URL's settings wait for the user (not even on the saved ones).
-		tailscale: tailscaleParam && !tailscaleWhy && !tailscaleAsk ? {
-			...(tsServer ? { controlURL: tsServer } : {}), ...(tsServerKey ? { controlPublicKey: tsServerKey } : {}), ...(tsHost ? { hostname: tsHost } : {}),
-		} : null,
-		tailscaleWhy,
-		tailscaleAsk,
-		tsServer,
-		tsServerKey,
-		tsHost,
 		jit: params.get("jit") !== "0",
 		display: params.get("display") !== "0",
 		sound: params.get("sound") !== "0",
 		mic: params.get("mic") !== "0" && params.get("sound") !== "0",
-		cam: params.get("cam") !== "0",
 		data: params.get("data") !== "0",
 		dataSizeGiB: dataSizeParam(params.get("datasize")),
 		datastore: store.datastore,
@@ -811,7 +697,6 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		vkWhy,
 		shm: url.get("shm") !== "0",
 		wlGpu: url.get("wlgpu") !== "0",
-		va: url.get("va") !== "0" && distro?.name === "debian" && typeof (globalThis as { VideoDecoder?: unknown }).VideoDecoder === "function" ? (url.get("va") === "cpu" ? { upload: "cpu" } : true) : false,
 		mobile,
 		coarse,
 		mobileUA,

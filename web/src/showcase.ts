@@ -132,8 +132,6 @@ const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt
 
 // --- driving terminal windows ----------------------------------------------------
 
-const K = { up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", enter: "\r", tab: "\t", esc: "\x1b" };
-
 /** The last non-empty line of window n's text. */
 const lastLine = (n: number) => KW.windows!.text(n).trimEnd().split("\n").pop() ?? "";
 
@@ -162,15 +160,6 @@ async function type(n: number, text: string, cps = 45): Promise<void> {
 	}
 }
 
-/** Send keys (each an item: a character or an escape sequence) with a gap between them. */
-async function keys(n: number, seq: string[], gap = 180): Promise<void> {
-	for (const k of seq) {
-		KW.windows!.send(n, k);
-		await wait(gap);
-	}
-}
-const times = (k: string, count: number) => Array<string>(count).fill(k);
-
 /** Wait for `prompt` on window n's last line, then type each command, waiting for the prompt again after each. */
 async function typeAt(n: number, prompt: RegExp, cmds: string[], after = 300): Promise<void> {
 	for (const c of cmds) {
@@ -182,15 +171,7 @@ async function typeAt(n: number, prompt: RegExp, cmds: string[], after = 300): P
 }
 
 /**
- * Close terminal n without waiting on its programs. close() removes the terminal
- * at once, before it hangs up: this runs in the background while the next
- * step opens its own terminal, which may get the same number, so nothing here
- * may go by n after this first call. (Closing by n after the kill below
- * closed the next step's terminal: its shell "killed by signal 1".) A hangup
- * alone can leave a program running (Ubuntu's chroot in its own mount
- * namespace kept the terminal's connection open), so the terminal's whole
- * session, found by the shell's pid, then gets SIGHUP and SIGKILL. Neither
- * is waited on for more than 2 s.
+ * Close terminal n without waiting on its programs.
  */
 async function closeTerminal(n: number): Promise<void> {
 	const pid = KW.windows!.list().find((w) => w.n === n)?.pid;
@@ -202,31 +183,6 @@ async function closeTerminal(n: number): Promise<void> {
 		]);
 	}
 	await Promise.race([closed, sleep(2000)]);
-}
-
-// --- driving the display's keyboard (evdev) --------------------------------------
-
-/** Linux input key codes (linux/input-event-codes.h). */
-const KEY = { enter: 28, space: 57, up: 103, left: 105, right: 106, down: 108 };
-
-async function press(code: number, ms = 90): Promise<void> {
-	const ev = evdev();
-	ev?.key(code, true);
-	try { await wait(ms); } finally { ev?.key(code, false); }
-}
-
-/** Glimmer: start a game, then wander about, blooming now and then, for ms. */
-async function playGlimmer(ms: number): Promise<void> {
-	await press(KEY.enter);
-	const end = performance.now() + ms;
-	const dirs = [KEY.up, KEY.down, KEY.left, KEY.right];
-	while (performance.now() < end) {
-		const a = dirs[Math.floor(Math.random() * 4)]!, b = Math.random() < 0.5 ? dirs[Math.floor(Math.random() * 4)]! : 0;
-		const ev = evdev();
-		ev?.key(a, true); if (b) ev?.key(b, true);
-		try { await wait(250 + Math.random() * 450); } finally { ev?.key(a, false); if (b) ev?.key(b, false); }
-		if (Math.random() < 0.3) await press(KEY.space);
-	}
 }
 
 // --- steps -----------------------------------------------------------------------
@@ -311,23 +267,22 @@ async function shell(title: string, sub: string, chapter: string, cmds: string[]
 	}
 }
 
-/** Alpine's prompt in this image is "~ ⇒ " (kw-prompt.sh); "#" and "$" for other shells. */
+/** Prompt in the Win32 image is "~ ⇒ " (kw-prompt.sh); "#" and "$" for other shells. */
 const SH = /[⇒#$] ?$/;
-const SQLITE = /system\.db> ?$/;
 
 const STEPS: Step[] = [
 	{
 		id: "intro", run: async () => {
 			if (warmOnly) return;
-			await caption("unkernel", "Linux in a browser tab.<br>Here's what it can run.", { card: true, logo: true });
+			await caption("unkernel", "Windows (Win32) in a browser tab.<br>Powered by Wine + Box64 on Linux-Wasm.", { card: true, logo: true });
 			await wait(3000);
 		},
 	},
 	{
-		id: "shell", run: () => shell("A shell, <b>a real one</b>", "Alpine Linux, the same packages you'd run on a server", "", [
+		id: "shell", run: () => shell("A Linux-Wasm host for <b>Win32 apps</b>", "Wine + Box64/WoW64 with WebGL2 and WebGPU acceleration", "", [
 			"uname -a",
-			"cat /etc/alpine-release; nproc; free -m | head -2",
-			"ls -C /dev | head -8",
+			"nproc; free -m | head -2",
+			"winrun --help | head -12",
 		]),
 	},
 	{
@@ -338,41 +293,10 @@ const STEPS: Step[] = [
 			try { await wait(1600); } finally { setLauncher(false); await hideCaption(); }
 		},
 	},
-
-	// The display first: a game on the framebuffer, keyboard and sound
-	{
-		demo: "glimmer", title: "It plays <b>games</b>, with sound", sub: "keyboard, mouse and audio, right in the page", display: true, hold: 800,
-		play: () => playGlimmer(6000),
-	},
-
-	// Terminal apps
-	{ demo: "htop", title: "<b>htop</b>", sub: "every process here runs inside this tab", proc: "htop", play: async (n) => { await wait(1000); await keys(n, ["t"]); await wait(1500); await keys(n, ["t"]); } },
-	{ demo: "tmux", title: "<b>tmux</b>", sub: "a shell, htop and live stats, side by side", proc: "tmux attach", hold: 3500 },
-	{
-		demo: "nvim", title: "<b>Neovim</b>", sub: "tree-sitter, fuzzy finding and a terminal, no plugins", proc: "nvim", hold: 1750,
-		play: async (n) => { await wait(800); await keys(n, [" ", "f"], 60); await wait(700); await type(n, "init", 14); await wait(600); await keys(n, [K.enter]); await wait(1500); await keys(n, times("\x04", 3), 500); },
-	},
-	{
-		demo: "git", title: "<b>git</b> clone over the network", sub: "then a look through the history in tig", proc: "tig", hold: 1500,
-		play: async (n) => { await keys(n, times("j", 6), 220); await keys(n, [K.enter]); await wait(800); await keys(n, times("j", 10), 90); },
-	},
-
-	// Databases
-	{
-		demo: "sqlite", title: "Run real <b>databases</b>", sub: "here SQLite, querying this Linux's own packages as a table", ready: SQLITE, hold: 2000,
-		play: (n) => typeAt(n, SQLITE, ["SELECT name, version, size FROM packages ORDER BY size DESC LIMIT 8;"]),
-	},
-
-	// Sound to finish
-	{
-		demo: "radio", title: "Tune in to <b>internet radio</b>", sub: "mpg123 streaming SomaFM, network and sound from the guest", ready: /Station \(1-\d+/, hold: 4500,
-		play: async (n) => { await type(n, "1\n"); await until(() => running("mpg123"), 30_000); },
-	},
 	{
 		id: "outro", run: async () => {
 			if (warmOnly) return;
-			await caption("unkernel", `Try every demo yourself.<br>${esc(REPO.replace(/^https:\/\//, ""))}`, { card: true, logo: true });
-			// stays up: the end of the video
+			await caption("unkernel", `Drop any .exe onto the page to run it.<br>${esc(REPO.replace(/^https:\/\//, ""))}`, { card: true, logo: true });
 		},
 	},
 ];

@@ -1,0 +1,74 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 SamG-Coder
+# winrun: user-facing launcher for Windows programs (.exe, .msi, .bat, .cmd)
+# on unkernel's Win32 guest image.
+#
+# Usage:
+#   winrun [--console|--gui] PROGRAM.exe [ARGS...]
+#   winrun INSTALLER.msi [ARGS...]
+#   winrun SCRIPT.bat [ARGS...]
+#   winrun --setup          install Wine + box64 and initialize ~/.wine
+#   winrun --info FILE.exe  print PE architecture and subsystem
+
+set -e
+mode_args=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-h|--help)
+		cat <<'EOF'
+Usage: winrun [--console|--gui] PROGRAM [ARGS...]
+       winrun --setup
+       winrun --info FILE.exe
+
+Run Windows .exe, .msi, .bat, or .cmd programs via Wine + box64/WoW64.
+  --console  run attached to the terminal (skip GUI display routing)
+  --gui      route through Wayland/Xwayland (wland)
+  --setup    install Wine + box64 (if needed) and initialize $WINEPREFIX
+  --info     inspect the PE/COFF header of FILE.exe
+EOF
+		exit 0
+		;;
+	--setup)
+		/usr/local/libexec/kw-wine --kw-install
+		exec /usr/local/libexec/kw-wine --console wineboot --init
+		;;
+	--info)
+		shift
+		exec /usr/local/libexec/kw-wine --info "$@"
+		;;
+	--console|--gui)
+		mode_args="$mode_args $1"
+		shift
+		;;
+	--)
+		shift
+		break
+		;;
+	*)
+		break
+		;;
+	esac
+done
+
+if [ $# -eq 0 ]; then
+	echo "usage: winrun [--console|--gui] PROGRAM [ARGS...] (try --help)" >&2
+	exit 2
+fi
+
+target=$1
+shift
+case "$target" in
+*.msi|*.MSI)
+	# shellcheck disable=SC2086
+	exec /usr/local/libexec/kw-wine $mode_args msiexec /i "$target" "$@"
+	;;
+*.bat|*.BAT|*.cmd|*.CMD)
+	# shellcheck disable=SC2086
+	exec /usr/local/libexec/kw-wine $mode_args cmd /c "$target" "$@"
+	;;
+*)
+	# shellcheck disable=SC2086
+	exec /usr/local/libexec/kw-wine $mode_args "$target" "$@"
+	;;
+esac

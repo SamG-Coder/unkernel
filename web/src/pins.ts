@@ -32,10 +32,10 @@ import { store } from "./prefs.ts";
 const KEY = "pins";
 /** A stored group entry's prefix. */
 const GROUP = "group:";
-/** A fresh profile's pins: the console's Terminal, Settings and Docs. */
-export const DEFAULT_PINS: readonly string[] = ["terminal", "settings", "docs"];
+/** A fresh profile's pins: the console's Terminal and Settings. */
+export const DEFAULT_PINS: readonly string[] = ["terminal", "settings"];
 /** The default pins a stored list predates: each is added to it once (see the top of this file). */
-const LATER_PINS: readonly string[] = ["docs"];
+const LATER_PINS: readonly string[] = [];
 /** The key of the LATER_PINS already added. */
 const ADDED_KEY = "pins-added";
 

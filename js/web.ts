@@ -30,19 +30,9 @@ export { createAudioOut } from "./web/audio.ts";
 export type { AudioOut, AudioOutOptions, AudioOutState, AudioOutStats } from "./web/audio.ts";
 export { createAudioIn } from "./web/audio-in.ts";
 export type { AudioIn, AudioInOptions, AudioInState, AudioInStats } from "./web/audio-in.ts";
-export { createCamera } from "./web/camera.ts";
-export type { Camera, CameraInStats, CameraOptions, CameraState } from "./web/camera.ts";
-export type { CameraColour, CameraEncoderStats } from "./web/camera-encoder.ts";
 export { requestUserMedia, stopUserMedia } from "./web/user-media.ts";
 export type { UserMediaResult } from "./web/user-media.ts";
 export { webCpuBlocker } from "./web/cpu.ts";
-export { serveWasiPrograms } from "./web/wasi.ts";
-export { WebSerialBackend, serialPortLabel, webSerial, webSerialBackend, webSerialBlocker } from "./web/serial.ts";
-export type { WebSerial, WebSerialBackendOptions, WebSerialPort } from "./web/serial.ts";
-export { WEB_BLUETOOTH_BLOCKLIST, WEB_BLUETOOTH_SERVICES, WebBluetoothCentral, gattErrorFromDom, webBluetooth, webBluetoothAvailable, webBluetoothBlocker } from "./web/bluetooth.ts";
-export type { WebBluetooth, WebBluetoothCentralOptions, WebBluetoothDevice } from "./web/bluetooth.ts";
-export { WebUsbBackend, openWebUsbByKey, usbDeviceLabel, webUsb, webUsbBackend, webUsbBlocker, webUsbKey } from "./web/usb.ts";
-export type { WebUsb, WebUsbDevice } from "./web/usb.ts";
 
 /**
  * The bundled kernel: vmlinux32.wasm with the base initramfs, its command

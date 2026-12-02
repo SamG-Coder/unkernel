@@ -16,7 +16,7 @@ export default {
 	icon: { svg: '<path opacity=".55" d="M12 5 19.8 18.5H4.2Z"/><circle cx="12" cy="5" r="2.3"/><circle cx="19.8" cy="18.5" r="2.3"/><circle cx="4.2" cy="18.5" r="2.3"/>' },
 	colors: ["#ac162c", "#134e4a"],
 	needs: { net: true, wayland: true, vk: true },
-	packages: { debian: VKD3D_PACKAGES },
+	packages: { win32: VKD3D_PACKAGES, debian: VKD3D_PACKAGES },
 	files: {
 		"xwl.sh": { content: XWL_SH, mode: 0o755 },
 		README: VKD3D_README +

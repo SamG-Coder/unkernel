@@ -75,7 +75,6 @@ import { useStore } from "../store.ts";
 import { windowItems } from "../winmenu.tsx";
 import { dockHides, useWm, type WmWindow } from "../wm.ts";
 import type { AppletItemProps } from "./applets/Applet.tsx";
-import { BluetoothItem, BluetoothPanel } from "./applets/Bluetooth.tsx";
 import { CpuItem, CpuPanel } from "./applets/Cpu.tsx";
 import { DisplayItem, DisplayPanel } from "./applets/Display.tsx";
 import { DiskItem, DiskPanel } from "./applets/Disk.tsx";
@@ -83,9 +82,7 @@ import { MediaItem, MediaPanel } from "./applets/Media.tsx";
 import { MemoryItem, MemoryPanel } from "./applets/Memory.tsx";
 import { NetworkItem, NetworkPanel } from "./applets/Network.tsx";
 import { PortsItem, PortsPanel } from "./applets/Ports.tsx";
-import { SerialItem, SerialPanel } from "./applets/Serial.tsx";
 import { TransfersItem, TransfersPanel } from "./applets/Transfers.tsx";
-import { UsbItem, UsbPanel } from "./applets/Usb.tsx";
 import { BootSlot } from "./BootIndicator.tsx";
 import { ControlCenter, type CcClose, type PopoverProps } from "./ControlCenter.tsx";
 import { ControlIcon, ErrIcon, Mark, MetaIcon } from "./icons.tsx";
@@ -170,9 +167,6 @@ const APPLETS: { id: string; Item: ComponentType<AppletItemProps>; Panel: Compon
 	{ id: "ports", Item: PortsItem, Panel: PortsPanel },
 	{ id: "display", Item: DisplayItem, Panel: DisplayPanel },
 	{ id: "media", Item: MediaItem, Panel: MediaPanel },
-	{ id: "bt", Item: BluetoothItem, Panel: BluetoothPanel },
-	{ id: "serial", Item: SerialItem, Panel: SerialPanel },
-	{ id: "usb", Item: UsbItem, Panel: UsbPanel },
 	{ id: "transfers", Item: TransfersItem, Panel: TransfersPanel },
 ];
 

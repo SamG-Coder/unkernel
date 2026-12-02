@@ -13,12 +13,8 @@ import type { Evdev, InputHost, InputState, InputStats } from "./input.ts";
 import type { JitStats, KwemuStats } from "./jit.ts";
 import type { ProfileOptions, ProfileReport, SamplerHandle, SamplerInit } from "./profile.ts";
 import type { SoundHost, SoundInOption, SoundInStats, SoundOption, SoundState, SoundStats } from "./sound.ts";
-import { CameraFrameStore, prepareCamera, type CameraFormat, type CameraOption, type CameraStats } from "./camera.ts";
 import { VsockHost, type Vsock, type VsockStats } from "./vsock.ts";
 import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
-import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialStats } from "./serial.ts";
-import { BluetoothHost, type Bluetooth, type BluetoothOption, type BluetoothStats } from "./bluetooth.ts";
-import { UsbHost, UsbWorkerSide, attachUsbBackends, usbPorts, type Usb, type UsbOption, type UsbStats } from "./usb.ts";
 import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
@@ -26,13 +22,11 @@ import { CommandTable, parseCommands, type CommandsOption, type HostCommand } fr
 import { MountTable, parseMounts, snapshotMountMismatch, type FsSource, type Mount, type MountOptions, type MountsOption } from "./mounts.ts";
 import { prepareGl, startGl, type GlHost, type GlModuleSource, type GlOption } from "./gl.ts";
 import { prepareVk, startVk, type VkHost, type VkOption, type VkPlatform } from "./vk.ts";
-import { prepareVa, startVa, type VaHost, type VaOption } from "./va.ts";
 import { inlineGpuLink, VirglGpuBackend } from "./gl-gpu.ts";
 import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
 import { BootError, loadBytes, loadKernelModule, type BytesSource, type DownloadProgress, type KernelSource } from "./load.ts";
 import { NetStack, type NetBackend, type NetStats, type NetTunnel } from "./net.ts";
-import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
-import { buildDisks, buildNet, isNetSpec, startTailscale, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
+import { buildDisks, buildNet, isNetSpec, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
 import { openDistro, type DistroInfo, type DistroSource } from "./distro.ts";
 import { ConsoleOutput } from "./output.ts";
 import { snapshotCpuMismatch, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
@@ -140,13 +134,7 @@ export interface CreateKernelOptions {
 	 * (Tailscale's code loads only then; its events go to onTailscale).
 	 */
 	net?: NetDevice | NetBackend | NetSpec;
-	/**
-	 * Events of the `net.tailscale` node, on this thread in both modes:
-	 * "state" (save it and pass it as `tailscale.state` next time: the
-	 * node's keys), "authurl" (interactive login: open it), "status".
-	 */
-	onTailscale?: (event: TailscaleEvent) => void;
-	/** @internal A tunnel for a `net` spec (a kernel worker's RemoteTunnel, whose Tailscale node runs on the owner). */
+	/** @internal A tunnel for a `net` spec. */
 	netTunnel?: NetTunnel;
 	/** A disk built from a spec failed to save a flush (e.g. QuotaExceededError; the guest gets EIO for it). */
 	onDiskError?: (index: number, error: unknown) => void;
@@ -202,16 +190,6 @@ export interface CreateKernelOptions {
 	 */
 	soundIn?: SoundInOption;
 	/**
-	 * A camera (kwcam: V4L2 /dev/video0, YUYV and NV12 up to 1280x720 at
-	 * 30 frames a second, and H.264 where the source encodes it): true
-	 * (black frames) or a source (camera.ts CameraSource: told when a
-	 * program starts and stops streaming, and asked for the current frame
-	 * at its rate, or given a compressed stream's sink; js/web/camera.ts
-	 * createCamera() is the browser's camera; its prepare() is awaited
-	 * before the boot). Default false (no device).
-	 */
-	camera?: CameraOption;
-	/**
 	 * A vsock device (kwvsock: AF_VSOCK, guest CID 3, host CID 2): `vsock`
 	 * on the instance listens for guest connections and connects to guest
 	 * listeners, each a byte stream (vsock.ts), and spawn() and exec() run
@@ -225,44 +203,6 @@ export interface CreateKernelOptions {
 	 * and writes their pages in place (shm.ts). Default false: no device.
 	 */
 	shm?: boolean;
-	/**
-	 * Serial ports (kwserial, serial.ts): the guest gets /dev/ttyACM0 to
-	 * ttyACM3 (or `ports` of them), and `serial` on the instance attaches a
-	 * backend to a port (a Web Serial SerialPort through webSerialBackend()
-	 * in browsers, FakeSerialBackend anywhere) and detaches it, at any time.
-	 * A guest open of a port without one fails with ENODEV; the physical port
-	 * is opened at the guest's open with its termios settings and closed at
-	 * its last close. true (4 ports), a count, or options (`attach` gives
-	 * backends at boot). Costs nothing until a port is opened. Default false:
-	 * the kernel registers no port. The ports run on this thread in worker
-	 * mode too.
-	 */
-	serial?: boolean | number | SerialOption;
-	/**
-	 * Bluetooth (kwbt, bluetooth.ts): the guest's kernel gets a Bluetooth
-	 * transport, and `bluetooth` on the instance attaches a controller to it
-	 * (the guest has hci0 while one is attached) and detaches it, at any
-	 * time: a VirtualLeController (bluetooth-le.ts) over a GattCentral (the
-	 * browser's Web Bluetooth through WebBluetoothCentral, FakeGattCentral
-	 * anywhere), or a real controller's HCI (H4StreamController). true, or
-	 * options (`attach` gives a controller at boot). Costs nothing until a
-	 * controller is attached. Default false: the kernel registers nothing.
-	 * The controller runs on this thread in worker mode too.
-	 */
-	bluetooth?: boolean | BluetoothOption;
-	/**
-	 * USB devices (kwusb, usb.ts): the guest gets a USB host controller
-	 * whose root hub has 4 ports (or `ports`, up to 8), and `usb` on the
-	 * instance attaches a device to a port (a WebUSB USBDevice through
-	 * webUsbBackend() in browsers, FakeUsbBackend anywhere) and detaches it,
-	 * at any time. The guest enumerates and configures it as on hardware;
-	 * interfaces of the classes WebUSB keeps from pages (HID, storage,
-	 * audio, video...) are hidden from it. true, a port count, or options
-	 * (`attach` gives devices at boot). Default false: the kernel registers
-	 * no controller. In worker mode the devices run in the kernel's worker
-	 * where they can (WebUSB there), else on this thread.
-	 */
-	usb?: boolean | number | UsbOption;
 	/**
 	 * A virtio-gpu device (kwvirtio, virtio-gpu.ts): the guest gets
 	 * /dev/dri/card0 and renderD128 (driver virtio_gpu), and while a client
@@ -328,18 +268,6 @@ export interface CreateKernelOptions {
 	 * gives a device. Default false.
 	 */
 	vk?: VkOption;
-	/**
-	 * Guest VA-API (va.ts, va/PROTOCOL.md): the guest's libva driver
-	 * (kw_drv_video.so, which libva loads for the virtio-gpu device as
-	 * virtio_gpu_drv_video.so) sends each picture over vsock port 1024 to a
-	 * WebCodecs VideoDecoder on this thread and reads it back as NV12
-	 * (VP9 profile 0, H.264, AV1 Main and HEVC Main where WebCodecs decodes
-	 * them; decode only). Nothing is asked of WebCodecs before the
-	 * guest's first connection. true, or options. Needs vsock and
-	 * VideoDecoder: where there is none (Node) it is ignored with a log
-	 * line. Default false.
-	 */
-	va?: VaOption;
 	/** Initial console size (cols x rows); resize() changes it later. */
 	consoleSize?: { cols: number; rows: number };
 	/** Console output, from the first byte. */
@@ -457,15 +385,20 @@ export interface InstanceStats extends KernelStats {
 	sound?: SoundStats;
 	/** With the soundIn option: the capture stream's counters. */
 	soundIn?: SoundInStats;
-	/** With the camera option: the stream's counters. */
-	camera?: CameraStats;
 	vsock?: VsockStats;
 	shm?: ShmStats;
-	serial?: SerialStats;
-	bluetooth?: BluetoothStats;
-	usb?: UsbStats;
 	/** virtio-gpu (gpu option): commands, transfers, flushes. */
 	gpu?: VirtioGpuStats;
+}
+
+/** Options for running a Windows executable inside the guest via Wine (KernelHandle.runExe()). */
+export interface Win32RunOptions extends ExecOptions {
+	/** Override WINEPREFIX in the guest (default: ~/.wine). */
+	winePrefix?: string;
+	/** Override WINEDEBUG in the guest (default: -all). */
+	wineDebug?: string;
+	/** Force console or GUI mode; by default winrun auto-detects from the PE header. */
+	mode?: "auto" | "console" | "gui";
 }
 
 /** What the entry points supply. */
@@ -493,8 +426,6 @@ export interface Platform {
 	glModule?: () => GlModuleSource;
 	/** The guest Vulkan renderer (the `vk` option): its modules and the translator's wasm (kwvk-naga.wasm); web entry only. */
 	vk?: () => VkPlatform;
-	/** The Tailscale client (`net.tailscale`), imported on demand (tailscale-load.ts); the entries have it, the kernel workers not (it runs on the owner). */
-	tailscale?: () => Promise<typeof import("./tailscale/client.ts")>;
 }
 
 /**
@@ -559,8 +490,6 @@ export interface KernelHandle {
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined;
 	/** With the soundIn option: the capture stream's state (`playing`: a program records). */
 	readonly soundIn: { readonly state: SoundState; readonly capturing: boolean } | undefined;
-	/** With the camera option: the running stream (`format` null: none). */
-	readonly camera: { readonly format: CameraFormat | null } | undefined;
 	/**
 	 * With the vsock option: listen() for guest connections to the host
 	 * (CID 2) and connect() to guest listeners (CID 3). In worker mode the
@@ -597,6 +526,9 @@ export interface KernelHandle {
 	 */
 	exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
 	exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
+	/** Run a Windows executable (.exe / .msi / .bat) inside the guest via winrun (Wine + box64/WoW64). */
+	runExe(exePath: string, args?: readonly string[], opts?: Win32RunOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
+	runExe(exePath: string, args: readonly string[] | undefined, opts: Win32RunOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
 	/**
 	 * A raw byte stream to TCP `port` on the guest's 127.0.0.1, through the
 	 * guest's kwtty (tty.ts, CONNECT): resolves once the guest connected,
@@ -642,23 +574,6 @@ export interface KernelHandle {
 	 */
 	readonly shm: Shm | undefined;
 	/**
-	 * With the serial option: attach() and detach() backends on the guest's
-	 * ports and watch them (state(), onChange()). The ports run on this
-	 * thread in both modes (in worker mode their bytes cross as messages).
-	 */
-	readonly serial: Serial | undefined;
-	/**
-	 * With the bluetooth option: attach() and detach() a controller (the
-	 * guest's hci0) and watch it (state, onChange()). The controller runs on
-	 * this thread in both modes (in worker mode its packets cross as messages).
-	 */
-	readonly bluetooth: Bluetooth | undefined;
-	/**
-	 * With the usb option: attach() and detach() devices on the guest's
-	 * root hub and watch them (state(), onChange()).
-	 */
-	readonly usb: Usb | undefined;
-	/**
 	 * How input and frames reach the kernel: "inline" (this thread),
 	 * "messages" or "shared" (worker mode; see WorkerOption.shared).
 	 */
@@ -667,27 +582,6 @@ export interface KernelHandle {
 	readonly gl: GlHost | undefined;
 	/** With the vk option, where it could start: the Vulkan renderer's host side (status, stats); on this thread in both modes. */
 	readonly vk: VkHost | undefined;
-	/** With the va option, where it could start: the VA-API decoder's host side (status, stats); on this thread in both modes. */
-	readonly va: VaHost | undefined;
-	/** With `net.tailscale`: the guest's Tailscale node (status(), resolve(), logout()); on this thread in both modes, closed at exit. */
-	readonly tailscale: TailscaleClient | undefined;
-}
-
-/** The serial option's `attach`: backend i to slot i (one that cannot be attached is logged). */
-export function attachSerialBackends(host: SerialHost, list: SerialOption["attach"], log: (msg: string) => void): void {
-	(list ?? []).forEach((b, i) => {
-		if (!b) return;
-		try {
-			host.attach(b, i);
-		} catch (e) {
-			log(`[serial] ${(e as Error).message}`);
-		}
-	});
-}
-
-/** The bluetooth option's `attach` (one that cannot be attached is logged). */
-export function attachBluetoothController(host: Bluetooth, controller: NonNullable<BluetoothOption["attach"]>, log: (msg: string) => void): void {
-	host.attach(controller).catch((e) => log(`[bluetooth] ${(e as Error)?.message ?? e}`));
 }
 
 function isBackend(n: NetDevice | NetBackend): n is NetBackend {
@@ -716,17 +610,10 @@ export class KernelInstance implements KernelHandle {
 	#compileMs: number;
 	#vsock: VsockHost | undefined;
 	#shm: ShmClient | undefined;
-	#serial: SerialHost | undefined;
-	#bluetooth: BluetoothHost | undefined;
-	#usb: UsbHost | undefined;
-	/** @internal Worker mode, in the worker: the bridge to the owner's UsbRemote. */
-	usbWorker: UsbWorkerSide | undefined;
 	#mounts = new MountTable(undefined, () => {});
 	#commands = new CommandTable(undefined, () => {});
 	#gl: GlHost | undefined;
 	#vk: VkHost | undefined;
-	#va: VaHost | undefined;
-	#tailscale: TailscaleClient | undefined;
 
 	/** @internal Use createKernel(). */
 	constructor(kernel: Kernel, module: WebAssembly.Module, cmdline: string, net: NetDevice | undefined, compileMs: number) {
@@ -740,17 +627,11 @@ export class KernelInstance implements KernelHandle {
 		this.exited = kernel.exited.then((res) => {
 			this.#gl?.shutdown();
 			this.#vk?.shutdown();
-			this.#va?.shutdown();
 			this.#commands.shutdown();
 			this.#mounts.shutdown();
 			this.#vsock?.shutdown();
 			this.#shm?.shutdown();
-			this.#serial?.shutdown();
-			this.#bluetooth?.shutdown();
-			if (this.usbWorker) this.usbWorker.shutdown();
-			else this.#usb?.shutdown();
 			this.#closeNet();
-			void this.#tailscale?.close();
 			this.#out.close();
 			void this.#closeDisks();
 			return res;
@@ -805,17 +686,6 @@ export class KernelInstance implements KernelHandle {
 		return this.#gl;
 	}
 
-	/** @internal The node of `net.tailscale`, closed at exit. */
-	attachTailscale(ts: TailscaleClient | undefined): void {
-		this.#tailscale = ts;
-		if (ts && this.kernel.result) void ts.close();
-	}
-
-	/** With `net.tailscale`: the guest's Tailscale node, or undefined. */
-	get tailscale(): TailscaleClient | undefined {
-		return this.#tailscale;
-	}
-
 	/** @internal createKernel's `vk`, once the kernel runs. */
 	attachVk(vk: VkHost | undefined): void {
 		this.#vk = vk;
@@ -825,17 +695,6 @@ export class KernelInstance implements KernelHandle {
 	/** With the vk option: the Vulkan renderer's host side (vk.ts), or undefined. */
 	get vk(): VkHost | undefined {
 		return this.#vk;
-	}
-
-	/** @internal createKernel's `va`, once the kernel runs. */
-	attachVa(va: VaHost | undefined): void {
-		this.#va = va;
-		if (va && this.kernel.result) va.shutdown();
-	}
-
-	/** With the va option: the VA-API decoder's host side (va.ts), or undefined. */
-	get va(): VaHost | undefined {
-		return this.#va;
 	}
 
 	/** createKernel's `mounts` and `commands` first (see KernelHandle.spawn()). */
@@ -871,6 +730,19 @@ export class KernelInstance implements KernelHandle {
 	exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
 	exec(file: string, args?: readonly string[], opts?: ExecOptions): Promise<ExecResult<string | Uint8Array>> {
 		return this.#gate(() => execOn(this.#vsock, file, args, opts));
+	}
+
+	/** Run a Windows executable (.exe / .msi / .bat) inside the guest via winrun (Wine + box64/WoW64). */
+	runExe(exePath: string, args?: readonly string[], opts?: Win32RunOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
+	runExe(exePath: string, args: readonly string[] | undefined, opts: Win32RunOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
+	runExe(exePath: string, args: readonly string[] = [], opts: Win32RunOptions = {}): Promise<ExecResult<string | Uint8Array>> {
+		const env: Record<string, string> = { ...(opts.env ?? {}) };
+		if (opts.winePrefix) env.WINEPREFIX = opts.winePrefix;
+		if (opts.wineDebug !== undefined) env.WINEDEBUG = opts.wineDebug;
+		const winArgs: string[] = [];
+		if (opts.mode && opts.mode !== "auto") winArgs.push(`--${opts.mode}`);
+		winArgs.push(exePath, ...args);
+		return this.#gate(() => execOn(this.#vsock, "/usr/local/bin/winrun", winArgs, { ...opts, env }));
 	}
 
 	/** A raw byte stream to a TCP server on the guest's loopback (see KernelHandle.connect()). */
@@ -913,36 +785,6 @@ export class KernelInstance implements KernelHandle {
 	 */
 	get shm(): ShmClient | undefined {
 		return this.#shm;
-	}
-
-	/** @internal The serial ports' end, when the serial option is set. */
-	attachSerial(host: SerialHost | undefined): void {
-		this.#serial = host;
-	}
-
-	/** @internal The USB devices' end, when the usb option is set. */
-	attachUsb(host: UsbHost | undefined): void {
-		this.#usb = host;
-	}
-
-	/** With the usb option: the guest's USB devices (usb.ts UsbHost). */
-	get usb(): UsbHost | undefined {
-		return this.#usb;
-	}
-
-	/** With the serial option: the guest's serial ports (serial.ts SerialHost). */
-	get serial(): SerialHost | undefined {
-		return this.#serial;
-	}
-
-	/** @internal The Bluetooth controller's end, when the bluetooth option is set. */
-	attachBluetooth(host: BluetoothHost | undefined): void {
-		this.#bluetooth = host;
-	}
-
-	/** With the bluetooth option: the guest's Bluetooth controller (bluetooth.ts BluetoothHost). */
-	get bluetooth(): BluetoothHost | undefined {
-		return this.#bluetooth;
 	}
 
 	/** @internal Disks built from specs, closed (after their last save) when the kernel exits. */
@@ -1066,12 +908,8 @@ export class KernelInstance implements KernelHandle {
 			evdev: k.evdev.enabled ? { ...k.evdev.stats } : undefined,
 			sound: k.sound.enabled ? { ...k.sound.stats } : undefined,
 			soundIn: k.sound.captureEnabled ? { ...k.sound.captureStats } : undefined,
-			camera: k.camera.enabled ? k.camera.statsNow() : undefined,
 			vsock: this.#vsock ? { ...this.#vsock.stats } : undefined,
 			shm: this.#shm?.stats,
-			serial: this.#serial?.stats,
-			bluetooth: this.#bluetooth?.stats,
-			usb: this.#usb?.stats,
 			gpu: k.gpu ? { ...k.gpu.stats } : undefined,
 		};
 	}
@@ -1095,12 +933,6 @@ export class KernelInstance implements KernelHandle {
 	get soundIn(): { readonly state: SoundState; readonly capturing: boolean } | undefined {
 		const h = this.kernel.sound;
 		return h.captureEnabled ? { get state() { return h.captureState; }, get capturing() { return h.capturing; } } : undefined;
-	}
-
-	/** With the camera option: the running stream. */
-	get camera(): { readonly format: CameraFormat | null } | undefined {
-		const c = this.kernel.camera;
-		return c.enabled ? { get format() { return c.format; } } : undefined;
 	}
 
 	/** Memory actually allocated, in MiB. */
@@ -1197,23 +1029,13 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const glPrep = prepareGl(opts.gl, !!opts.gpu, !!vopt && !raw, platform.glModule?.(), opts.log ?? ((m: string) => console.error(m)), !!opts.restore);
 	// vk: nothing loads before the guest's first Vulkan instance (vk.ts).
 	const vkPrep = prepareVk(opts.vk, !!vopt && !raw, platform.vk?.(), opts.log ?? ((m: string) => console.error(m)));
-	// va: nothing is asked of WebCodecs before the guest's first VA-API connection (va.ts).
-	const vaPrep = prepareVa(opts.va, !!vopt && !raw, opts.log ?? ((m: string) => console.error(m)));
-	// a camera source that probes an encoder (js/web/camera.ts) says what it makes before the kernel asks (camera.ts)
-	await prepareCamera(opts.camera, opts.log ?? ((m: string) => console.error(m)));
-	// the camera's frames, kept for the VA encoder on the thread of the VA host and the camera's source (camera.ts CameraFrameStore)
-	const cameraStore = vaPrep && vaPrep.opts.camera !== false && typeof opts.camera === "object" && opts.camera.read ? new CameraFrameStore() : undefined;
 	if (opts.worker) {
 		checkWorkerOptions(platform, opts);
-		const vm = await createKernelInWorker(platform, opts, progress, glPrep?.gpu, mounts, cameraStore);
-		if (vm.serial) attachSerialBackends(vm.serial, typeof opts.serial === "object" ? opts.serial.attach : undefined, opts.log ?? ((m: string) => console.error(m)));
-		if (vm.bluetooth && typeof opts.bluetooth === "object" && opts.bluetooth.attach) attachBluetoothController(vm.bluetooth, opts.bluetooth.attach, opts.log ?? ((m: string) => console.error(m)));
-		if (vm.usb) attachUsbBackends(vm.usb, typeof opts.usb === "object" ? opts.usb.attach : undefined, opts.log ?? ((m: string) => console.error(m)));
+		const vm = await createKernelInWorker(platform, opts, progress, glPrep?.gpu, mounts);
 		vm.startMounts(mounts);
 		vm.startCommands(commands);
 		vm.attachGl(startGl(glPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
 		vm.attachVk(startVk(vkPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
-		vm.attachVa(startVa(vaPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m)), glPrep?.gpu, cameraStore));
 		return vm;
 	}
 	const loadOpts = { signal, readFile: platform.readFile, onProgress: progress };
@@ -1251,36 +1073,10 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const cmdline = opts.cmdline ?? (initrdBytes === undefined && bundled.initrd && bundled.cmdline ? bundled.cmdline
 		: disks.length && !initrd ? "console=hvc0 root=/dev/wda rw" : "console=hvc0 rdinit=/init");
 
-	let tailscale: TailscaleClient | undefined;
-	let net: NetDevice | undefined;
-	try {
-		if (isNetSpec(opts.net) && opts.net.tailscale && !opts.netTunnel) tailscale = await startTailscale(platform.tailscale, opts.net.tailscale, opts.onTailscale, log);
-		net = !opts.net ? undefined : isNetSpec(opts.net) ? buildNet(opts.net, platform.devices, devCtx, opts.netTunnel ?? tailscale)
-			: isBackend(opts.net) ? new NetStack({ backend: opts.net, log: opts.log }) : opts.net;
-	} catch (e) {
-		void tailscale?.close();
-		throw e;
-	}
+	const net: NetDevice | undefined = !opts.net ? undefined : isNetSpec(opts.net) ? buildNet(opts.net, platform.devices, devCtx, opts.netTunnel)
+		: isBackend(opts.net) ? new NetStack({ backend: opts.net, log: opts.log }) : opts.net;
 
 	let kernelRef: Kernel | undefined;
-	// kwserial: the ports here (SerialHost), or with serial.raw (the kernel worker) on its owner.
-	const nSerial = serialPorts(opts.serial);
-	const serialOpt = typeof opts.serial === "object" ? opts.serial : undefined;
-	const serialHost = nSerial && !serialOpt?.raw ? new SerialHost({
-		ports: nSerial, log,
-		send: (ops) => { for (const m of ops) kernelRef?.serial.receive(m); },
-	}) : undefined;
-	// kwbt: the controller here (BluetoothHost), or with bluetooth.raw (the kernel worker) on its owner.
-	const btOpt = typeof opts.bluetooth === "object" ? opts.bluetooth : undefined;
-	const btHost = opts.bluetooth && !btOpt?.raw ? new BluetoothHost({
-		log,
-		send: (ops) => { for (const m of ops) kernelRef?.bluetooth.receive(m); },
-	}) : undefined;
-	// kwusb: the devices next to the kernel, on this thread (in worker mode too: the worker's side of
-	// the bridge drives this UsbHost for the owner).
-	const nUsb = usbPorts(opts.usb);
-	const usbOpt = typeof opts.usb === "object" ? opts.usb : undefined;
-	const usbHost = nUsb ? new UsbHost({ ports: nUsb, log, hiddenClasses: usbOpt?.hiddenClasses }) : undefined;
 	const vsock = vopt && !raw ? new VsockHost({
 		send: (pkt) => kernelRef?.vsock.deliver(pkt),
 		bufferSize: typeof vopt === "object" ? vopt.bufferSize : undefined,
@@ -1290,73 +1086,48 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	let instance: KernelInstance | undefined;
 	let started!: () => void;
 	const startedP = new Promise<void>((r) => (started = r));
-	let kernel!: Kernel;
-	// From here a failure ends the Tailscale node too: before the instance exists through this catch, after it through its exit.
-	try {
-		kernel = new Kernel({
-			module, initrd, cmdline, disks, net,
-			memoryMiB: opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 2048,
-			memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
-			memory64: opts.memory64,
-			jit: opts.jit,
-			cpus: opts.cpus,
-			spawnCpu: platform.spawnCpu,
-			whyNoCpus: platform.whyNoCpus,
-			consoleRing: opts.consoleRing,
-			flushOutput: opts.flushOutput,
-			profile: opts.profile === true ? {} : opts.profile || undefined,
-			spawnSampler: platform.spawnSampler,
-			restore: opts.restore,
-			display: opts.display ?? (opts.gpu ? true : undefined),
-			onDisplay: opts.onDisplay,
-			onInput: opts.onInput,
-			sound: opts.sound,
-			soundIn: opts.soundIn,
-			camera: opts.camera,
-			cameraStore,
-			gpu: !!opts.gpu,
-			gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log)),
-			vsock: !!vopt,
-			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
-			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
-			shm: !!opts.shm,
-			serialPorts: nSerial,
-			onSerial: serialOpt?.raw ? serialOpt.raw.send : serialHost && ((m) => serialHost.receive(m)),
-			bluetooth: !!opts.bluetooth,
-			onBluetooth: btOpt?.raw ? btOpt.raw.send : btHost && ((m) => btHost.receive(m)),
-			usbPorts: nUsb,
-			log: opts.log,
-			write: (bytes) => {
-				opts.onOutput?.(bytes);
-				instance?.emit(bytes);
-			},
-			onStage: (stage, detail) => {
-				if (stage === "memory") progress({ stage, ...(detail as MemoryStage) });
-				else if (stage === "instantiate") progress({ stage });
-				else if (stage === "start") {
-					progress({ stage, cmdline });
-					started();
-				}
-			},
-		});
-		kernelRef = kernel;
-		instance = new KernelInstance(kernel, module, cmdline, net, compileMs);
-	} catch (e) {
-		void tailscale?.close();
-		throw e;
-	}
-	instance.attachTailscale(tailscale);
+	const kernel = new Kernel({
+		module, initrd, cmdline, disks, net,
+		memoryMiB: opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 2048,
+		memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
+		memory64: opts.memory64,
+		jit: opts.jit,
+		cpus: opts.cpus,
+		spawnCpu: platform.spawnCpu,
+		whyNoCpus: platform.whyNoCpus,
+		consoleRing: opts.consoleRing,
+		flushOutput: opts.flushOutput,
+		profile: opts.profile === true ? {} : opts.profile || undefined,
+		spawnSampler: platform.spawnSampler,
+		restore: opts.restore,
+		display: opts.display ?? (opts.gpu ? true : undefined),
+		onDisplay: opts.onDisplay,
+		onInput: opts.onInput,
+		sound: opts.sound,
+		soundIn: opts.soundIn,
+		gpu: !!opts.gpu,
+		gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log)),
+		vsock: !!vopt,
+		onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
+		onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
+		shm: !!opts.shm,
+		log: opts.log,
+		write: (bytes) => {
+			opts.onOutput?.(bytes);
+			instance?.emit(bytes);
+		},
+		onStage: (stage, detail) => {
+			if (stage === "memory") progress({ stage, ...(detail as MemoryStage) });
+			else if (stage === "instantiate") progress({ stage });
+			else if (stage === "start") {
+				progress({ stage, cmdline });
+				started();
+			}
+		},
+	});
+	kernelRef = kernel;
+	instance = new KernelInstance(kernel, module, cmdline, net, compileMs);
 	if (vsock) instance.attachVsock(vsock);
-	instance.attachSerial(serialHost);
-	if (serialHost) attachSerialBackends(serialHost, serialOpt?.attach, log);
-	instance.attachBluetooth(btHost);
-	if (btHost && btOpt?.attach) attachBluetoothController(btHost, btOpt.attach, log);
-	if (usbHost) {
-		usbHost.device = kernel.usb;
-		instance.attachUsb(usbHost);
-		if (usbOpt?.bridge) instance.usbWorker = new UsbWorkerSide(usbHost, usbOpt.bridge);
-		attachUsbBackends(usbHost, usbOpt?.attach, log);
-	}
 	instance.skippedDisks = skipped;
 	instance.distro = distro?.disk.info;
 	instance.own(owned);
@@ -1398,12 +1169,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (opts.restore) kernel.gpu?.displayChanged(true);
 	instance.startMounts(rest);
 	instance.startCommands(commands);
-	// The tailnet address in the guest (tailscale0), unless net.tailscale.guestAddress is false or there is no kwtty to set it up.
-	const tsSpec = isNetSpec(opts.net) ? opts.net.tailscale : undefined;
-	if (tailscale && vsock && tsSpec?.guestAddress !== false)
-		tailscale.attachGuest((script, sig) => instance.exec("sh", ["-c", script], { signal: sig, user: "root" }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
 	instance.attachGl(startGl(glPrep, vsock, log));
 	instance.attachVk(startVk(vkPrep, vsock, log));
-	instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu, cameraStore));
 	return instance;
 }

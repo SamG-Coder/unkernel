@@ -41,7 +41,7 @@ export default {
 	icon: { svg: '<g fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9.2" stroke-width="3" stroke-dasharray="2.41 2.41"/><circle cx="12" cy="12" r="5.5" stroke-width="4.8"/></g>' },
 	colors: ["#ac162c", "#14532d"],
 	needs: { net: true, wayland: true, vk: true },
-	packages: { debian: VKD3D_PACKAGES },
+	packages: { win32: VKD3D_PACKAGES, debian: VKD3D_PACKAGES },
 	files: {
 		"xwl.sh": { content: XWL_SH, mode: 0o755 },
 		README: VKD3D_README +

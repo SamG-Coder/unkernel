@@ -86,13 +86,13 @@ import { keyFor, PREFIX } from "./keys.ts";
 import { KW } from "./kw.ts";
 import { isHeld, isRunning, ui$ } from "./store.ts";
 import { selectTerminal } from "./terminals.ts";
-import { webBluetoothBlocker, webSerialBlocker, type KernelHandle } from "./sdk.ts";
+import type { KernelHandle } from "./sdk.ts";
 import { SUDO_SH } from "./sudo.ts";
 import { termWindow } from "./termtabs.ts";
 import { startTransfer } from "./transfers.ts";
 import { wm } from "./wm.ts";
 
-const DISTROS: Distro[] = ["alpine", "debian"];
+const DISTROS: Distro[] = ["win32", "debian"];
 const isDistro = (s: string): s is Distro => (DISTROS as string[]).includes(s);
 
 /** What had the keyboard focus when the launcher opened (null: nothing, the page's body). */
@@ -136,7 +136,7 @@ export function appPackages(d: TerminalApp): string[] {
 	return isDistro(g) ? d.packages?.[g] ?? [] : [];
 }
 
-const DISTRO_NAMES: Record<Distro, string> = { alpine: "Alpine", debian: "Debian" };
+const DISTRO_NAMES: Record<Distro, string> = { win32: "Win32", debian: "Debian" };
 
 /** Why the app cannot run on this page, or null. */
 export function unavailable(d: AppDef): string | null {
@@ -144,14 +144,9 @@ export function unavailable(d: AppDef): string | null {
 	if (d.needs?.display && !KW.config.display) return "needs the display (off with ?display=0)";
 	if (d.needs?.net && !KW.config.net) return "needs the network (off with ?net=0)";
 	if (d.needs?.sound && !KW.config.sound) return "needs sound (off with ?sound=0)";
-	if (d.needs?.camera && !KW.config.cam) return "needs the camera (off with ?cam=0)";
 	if (d.needs?.cpus && KW.config.cpus < d.needs.cpus) return `needs ${d.needs.cpus} or more CPUs (Settings, Machine, CPUs; this boot has ${KW.config.cpus})`;
 	if (d.needs?.vk && !KW.config.vk) return `needs guest Vulkan (${KW.config.vkWhy ?? "off in Settings, Display and sound"})`;
 	if (d.needs?.wayland && KW.vm && !ui$().get().wayland.available) return "needs the Wayland desktop: this boot has no kwshm (?shm=0, or a session resumed from before the desktop)";
-	const noSerial = d.needs?.serial ? webSerialBlocker() : undefined;
-	if (noSerial) return `needs serial ports: ${noSerial}`;
-	const noBluetooth = d.needs?.bluetooth ? webBluetoothBlocker() : undefined;
-	if (noBluetooth) return `needs Bluetooth: ${noBluetooth}`;
 	const on = appDistros(d);
 	const g = KW.config.guest;
 	if (on && !(isDistro(g) && on.includes(g)))
@@ -231,7 +226,6 @@ function installedTest(d: TerminalApp): string {
 	const pkgs = appPackages(d);
 	if (!pkgs.length) return "";
 	const pk = pkgs.map(q).join(" ");
-	if (KW.config.guest === "alpine") return `apk info -e ${pk} >/dev/null 2>&1`;
 	return `[ "$(dpkg-query -W -f='\${db:Status-Status}\\n' ${pk} 2>/dev/null | grep -cx installed)" = ${pkgs.length} ]`;
 }
 
@@ -248,37 +242,18 @@ export function installScript(d: TerminalApp): string | null {
 	if (!test) return null;
 	const pkgs = appPackages(d);
 	const pk = pkgs.map(q).join(" ");
-	let install: string;
-	if (KW.config.guest === "alpine") {
-		install = (d.community ? step("$SUDO /etc/kw-apk-enable   # community") : "") + step(`$SUDO apk add ${pkgs.join(" ")}`, `$SUDO apk add ${pk}`);
-	} else {
-		// stdin from /dev/null: dpkg would eat what was typed ahead. The image's
-		// package lists are baked in and age: when a version is gone from the
-		// mirror, the install fails, and runs again after apt-get update. An
-		// install stopped halfway (a reload, a closed window, the machine
-		// stopped) leaves dpkg interrupted, and apt refuses everything until
-		// `dpkg --configure -a`: this runs that first when dpkg's journal is not
-		// empty (|| true: it fails while another app's apt holds the lock), and,
-		// when the install still fails, again with `apt-get install -f` (which
-		// mends half-installed dependencies) before the last try. The lock
-		// timeout makes two apps installed at once take turns rather than fail.
-		// Status-Fd=3, a copy of stdout: apt starts dpkg without the status
-		// descriptor, so with 1 the packages' scripts have no stdout and their
-		// echo fails ("I/O error"; under set -e the install too). Opened inside
-		// sudo, which closes the descriptors from 3 up.
-		const get = `get install -y -q -o DPkg::Lock::Timeout=600 --no-install-recommends ${pk} </dev/null`;
-		install = `get() {
+	const get = `get install -y -q -o DPkg::Lock::Timeout=600 --no-install-recommends ${pk} </dev/null`;
+	const install = `get() {
 	if [ -n "$KW_STATUS" ]; then $SUDO sh -c 'exec apt-get -o APT::Status-Fd=3 "$@" 3>&1' sh "$@"
 	else $SUDO apt-get "$@"; fi
 }
 ` +
-			`[ -z "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ] || {\n` +
-			step("$SUDO dpkg --configure -a   # finish an interrupted install", "$SUDO dpkg --configure -a </dev/null || true") +
-			`}\n` +
-			step(`$SUDO apt-get install ${pkgs.join(" ")}`, `${get} ||\n` +
-				`{ $SUDO apt-get update -q </dev/null && ${get}; } ||\n` +
-				`{ $SUDO dpkg --configure -a </dev/null && $SUDO apt-get install -f -y -q -o DPkg::Lock::Timeout=600 </dev/null && ${get}; }`);
-	}
+		`[ -z "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ] || {\n` +
+		step("$SUDO dpkg --configure -a   # finish an interrupted install", "$SUDO dpkg --configure -a </dev/null || true") +
+		`}\n` +
+		step(`$SUDO apt-get install ${pkgs.join(" ")}`, `${get} ||\n` +
+			`{ $SUDO apt-get update -q </dev/null && ${get}; } ||\n` +
+			`{ $SUDO dpkg --configure -a </dev/null && $SUDO apt-get install -f -y -q -o DPkg::Lock::Timeout=600 </dev/null && ${get}; }`);
 	return `#!/bin/sh
 # What the ${d.title} app needs on ${KW.config.guest}, written by the unkernel launcher:
 # its installer runs this, and so does run.sh (once all is installed it does nothing).

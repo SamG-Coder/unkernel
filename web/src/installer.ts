@@ -308,22 +308,9 @@ export interface PackageLine {
  * lock wait. apk: "(i/n) Installing|Upgrading" (i of n), its index fetches.
  */
 export function packageParser(distro: Distro): (line: string) => PackageLine {
+	void distro;
 	let total = 0;
 	const seen = new Set<string>();
-	if (distro === "alpine") {
-		return (line) => {
-			const m = /^\((\d+)\/(\d+)\) (Installing|Upgrading|Replacing|Purging|Downgrading|Reinstalling) /.exec(line);
-			if (m) {
-				const i = Number(m[1]), n = Number(m[2]);
-				return { done: n ? (i - 1) / n : 0, step: `Installing ${i} of ${n} packages…`, unsafe: true };
-			}
-			if (/^Executing /.test(line)) return { step: "Finishing…", unsafe: true };
-			if (/^fetch /.test(line)) return { step: "Updating package lists…" };
-			if (/^OK: /.test(line)) return { done: 1 };
-			if (/^\$ .*apk add/.test(line)) return { step: "Installing packages…" };
-			return {};
-		};
-	}
 	return (line) => {
 		let m = /^dlstatus:(\d+):([\d.]+):(.*)$/.exec(line);
 		if (m) {

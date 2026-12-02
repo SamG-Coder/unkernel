@@ -37,7 +37,6 @@ import { lastPreviewPort, openPreview, previewSupported, previewUrl, PREVIEW_WIN
 import type { GuestPort } from "../../ports.ts";
 import { store } from "../../prefs.ts";
 import { useStats } from "../../stats.ts";
-import { useStore } from "../../store.ts";
 import type { PopoverProps } from "../ControlCenter.tsx";
 import type { MenuItem } from "../Menu.tsx";
 import { BroadcastIcon, CheckIcon, CopyIcon } from "../icons.tsx";
@@ -65,11 +64,11 @@ export function PortsItem(props: AppletItemProps) {
 /** The owner as the row names it: its process, else its uid (another user's processes are not visible to the sampler). */
 const owner = (p: GuestPort): string => p.comm ?? (p.uid === 0 ? "A root process" : `A process of uid ${p.uid}`);
 
-/** Where it listens, and whether the Browser (the guest's 127.0.0.1) or the tailnet reaches it. */
-function where(p: GuestPort, tailnet: boolean): string {
+/** Where it listens, and whether the Browser (the guest's 127.0.0.1) reaches it. */
+function where(p: GuestPort): string {
 	const on = p.addrs.join(", ");
 	if (!p.reachable) return `Only on ${on}: the Browser connects to 127.0.0.1`;
-	if (p.scope === "all") return tailnet ? "All interfaces, the tailnet too" : "All interfaces";
+	if (p.scope === "all") return "All interfaces";
 	return p.scope === "loopback" ? "Loopback only" : `Only on ${on}`;
 }
 
@@ -90,10 +89,10 @@ function CopyUrl({ port }: { port: number }) {
 	);
 }
 
-function PortRow({ p, mark, tailnet, pick }: { p: GuestPort; mark: string; tailnet: boolean; pick: (it: MenuItem) => void }) {
+function PortRow({ p, mark, pick }: { p: GuestPort; mark: string; pick: (it: MenuItem) => void }) {
 	const web = !p.proto && p.reachable, sw = previewSupported();
 	return (
-		<DeviceRow id={`tb-ports-port-${p.port}`} tone={p.reachable ? "ok" : "idle"} label={owner(p)} where={`:${p.port}`} detail={[mark, where(p, tailnet)].filter(Boolean).join(" · ")}>
+		<DeviceRow id={`tb-ports-port-${p.port}`} tone={p.reachable ? "ok" : "idle"} label={owner(p)} where={`:${p.port}`} detail={[mark, where(p)].filter(Boolean).join(" · ")}>
 			{p.proto && <span className="flex-none px-2 font-mono text-[11px] text-faint" title={`${p.proto}: not HTTP, not for the Browser`}>{p.proto}</span>}
 			{web && sw && <CopyUrl port={p.port} />}
 			{web && (
@@ -107,7 +106,6 @@ function PortRow({ p, mark, tailnet, pick }: { p: GuestPort; mark: string; tailn
 export function PortsPanel(props: PopoverProps) {
 	const ports = useStats().ports ?? [];
 	const shown = useBrowser(PREVIEW_WIN)?.here.port ?? null;
-	const tailnet = useStore((s) => s.tailscale.state === "running");
 	// The one opened last only when one was (lastPreviewPort() falls back to 8000).
 	const marked = shown ?? (store("previewPort") ? lastPreviewPort() : null);
 	const n = ports.length;
@@ -117,7 +115,7 @@ export function PortsPanel(props: PopoverProps) {
 			{(pick) => !n ? <Empty id="tb-ports-empty">No server listens in the guest now.</Empty> : (
 				<DeviceList id="tb-ports-list" label="Listening servers">
 					{ports.map((p) => (
-						<PortRow key={p.port} p={p} tailnet={tailnet} pick={pick}
+						<PortRow key={p.port} p={p} pick={pick}
 							mark={p.port !== marked ? "" : shown != null ? "In the Browser" : "Opened last"} />
 					))}
 				</DeviceList>

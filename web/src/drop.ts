@@ -121,7 +121,23 @@ async function dropFiles(files: File[], n?: number): Promise<void> {
 	if (!paths.length) return;
 	if (open && !dir) return pasteInto(n!, `${paths.map(shellQuote).join(" ")} `);
 	const home = (p: string) => p.replace(/^(\/home\/user|\/root)(?=\/|$)/, "~");
-	ui.toast(`${paths.length === 1 ? paths[0]!.split("/").pop() : `${paths.length} files`} copied to ${home(paths[0]!.slice(0, paths[0]!.lastIndexOf("/")) || "/")}`);
+	const first = paths[0]!;
+	if (paths.length === 1 && /\.(exe|msi|bat|cmd|com)$/i.test(first)) {
+		const name = first.split("/").pop() ?? first;
+		ui.toast(`Copied ${name} to ${home(first.slice(0, first.lastIndexOf("/")) || "/")}`, {
+			ms: 10_000,
+			action: `Run ${name}`,
+			run: () => {
+				void KW.windows?.open({
+					name,
+					file: "/bin/sh",
+					args: ["-lc", `winrun ${shellQuote(first)}; exec "\${SHELL:-/bin/sh}" -l`],
+				});
+			},
+		});
+		return;
+	}
+	ui.toast(`${paths.length === 1 ? first.split("/").pop() : `${paths.length} files`} copied to ${home(first.slice(0, first.lastIndexOf("/")) || "/")}`);
 }
 
 /** The types of a drag a terminal takes as text. */

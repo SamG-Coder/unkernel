@@ -34,8 +34,6 @@ const spec = process.env.UNKERNEL_DIST ? "unkernel" : "../js/node.ts";
 const sdk: typeof import("../js/node.ts") = await import(spec);
 const { createKernel, ConsoleRouter, NetStack, directBackend, wispBackend, FileDisk, bundledBoot, bundledKernelUrl, createImageFromKwsparse, MemoryFs, nodeFs } = sdk;
 type Instance = Awaited<ReturnType<typeof createKernel>>;
-type CameraPixelFormat = import("../js/node.ts").CameraPixelFormat;
-type CameraFormat = import("../js/node.ts").CameraFormat;
 /** The kernel under test: UNKERNEL_TEST_KERNEL (a bundle, e.g. from a build of your own), else the bundled one. */
 const testKernel = process.env.UNKERNEL_TEST_KERNEL ? path.resolve(process.env.UNKERNEL_TEST_KERNEL) : undefined;
 const kernelFile = testKernel ?? fileURLToPath(bundledKernelUrl);
@@ -52,11 +50,11 @@ const CONCURRENCY = Number(process.env.UNKERNEL_TEST_CONCURRENCY) || availablePa
 
 /** Does the kernel under test have kwvsock (net/vmw_vsock/kwvsock.c) and kwshm (drivers/misc/kwshm.c)? */
 const kernelBytes = readFileSync(kernelFile);
-/** The Alpine image for the tests that need a distro (erofs if the kernel has it, else ext4), or a reason to skip them. */
+/** The Win32 distro image for the tests that need a distro (erofs if the kernel has it, else ext4), or a reason to skip them. */
 const distroDir = path.resolve(process.env.UNKERNEL_TEST_DISTRO_DIR ?? fileURLToPath(new URL("../vendor/build/distro/", import.meta.url)));
 const alpine = (kernelBytes.includes("cannot find valid erofs superblock") ? ["erofs", "ext4"] : ["ext4", "erofs"])
-	.map((f) => path.join(distroDir, `alpine.${f}`)).find((f) => existsSync(f));
-const noAlpine = !alpine && `no ${path.join(distroDir, "alpine.erofs")} (kernel/build.sh distro alpine)`;
+	.map((f) => path.join(distroDir, `win32.${f}`)).find((f) => existsSync(f));
+const noAlpine = !alpine && `no ${path.join(distroDir, "win32.erofs")} (kernel/build.sh distro win32)`;
 const kernelModule = await WebAssembly.compile(kernelBytes);
 const kernelImports = WebAssembly.Module.imports(kernelModule);
 /** 9p adds no import; its client's version string is in the kernel only with NET_9P (kw_defconfig). */
@@ -67,9 +65,9 @@ const kernelHasShm = kernelImports.some((i) => i.name === "wasm_driver_shm_init"
 const kernelHasJit = kernelImports.some((i) => i.name === "kw_host_jit_caps");
 /** Does the bundle carry the SMP kernel (its patch; kernel.md, Two kernels)? */
 const hasSmpPatch = WebAssembly.Module.customSections(kernelModule, "unkernel.kernel.smp.kwpatch").length > 0;
-/** The capture tests' guest programs (guest/src/test/kwrec.c, kwcap.c), or a reason to skip them: a release bundle (KW_RELEASE=1, the release's package test) has them only in base-test.cpio. */
+/** The capture tests' guest program (guest/src/test/kwrec.c), or a reason to skip them: a release bundle (KW_RELEASE=1, the release's package test) has it only in base-test.cpio. */
 const bundleInitrd = Buffer.from(bundledBoot(kernelModule).initrd ?? []);
-const noCaptureTools = !(bundleInitrd.includes("usr/bin/kwrec") && bundleInitrd.includes("usr/bin/kwcap")) && "the bundle's initramfs has no kwrec and kwcap (a release build)";
+const noCaptureTools = !bundleInitrd.includes("usr/bin/kwrec") && "the bundle's initramfs has no kwrec (a release build)";
 
 type BootOptions = NonNullable<Parameters<typeof createKernel>[0]>;
 // A failed assertion must not leave a kernel running (it would keep the test process alive).
@@ -594,181 +592,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		assert.ok(producer, "onRing got the ring");
 	});
 
-	// The camera (kwcam, camera.ts): kwcap (guest/src/test/kwcap.c) streams /dev/video0 with V4L2's ioctls (MMAP, as
-	// v4l2-ctl --stream-mmap) and prints each frame's sequence number, FNV-1a hash and timestamp.
-	const fnv1a = (b: Uint8Array) => {
-		let h = 2166136261;
-		for (let i = 0; i < b.length; i++) h = Math.imul(h ^ b[i]!, 16777619) >>> 0;
-		return h.toString(16).padStart(8, "0");
-	};
-	const kwcapFrames = (out: string) => [...out.matchAll(/^frame (\d+) seq (\d+) bytes (\d+) fnv ([0-9a-f]{8}) ms ([\d.]+)$/gm)]
-		.map((m) => ({ seq: Number(m[2]), bytes: Number(m[3]), fnv: m[4]!, ms: Number(m[5]) }));
-	const blackFnv = (f: CameraPixelFormat, w: number, h: number) => {
-		const b = new Uint8Array(sdk.cameraFrameBytes(f, w, h));
-		sdk.blackFrame(f, w, h, b);
-		return fnv1a(b);
-	};
-	/**
-	 * A stream of `count` frames: each one is a frame the source made, bit for bit (the pattern's
-	 * frame number from its hash), or black (only before the first picture, and only where the
-	 * owner's thread stands between the source and the guest); the pattern's numbers go up (inline:
-	 * one by one; else a frame may come twice, as the owner's clock is not the kernel's), the sequence
-	 * numbers go up, and frames come no faster than `fps`.
-	 */
-	const assertStream = (out: string, made: Map<string, number>, f: CameraPixelFormat, w: number, h: number, fps: number, count: number, exact: boolean) => {
-		const frames = kwcapFrames(out);
-		assert.equal(frames.length, count, out);
-		assert.match(out, new RegExp(`kwcap: ${count} frames in [\\d.]+ s \\([\\d.]+ fps\\), format ${f === "I420" ? "YU12" : f} ${w}x${h}, ${fps} fps asked, expbuf ok`), out);
-		const black = blackFnv(f, w, h);
-		let last = -1, pictures = 0;
-		frames.forEach((fr, i) => {
-			assert.equal(fr.bytes, sdk.cameraFrameBytes(f, w, h));
-			if (i) assert.ok(fr.seq > frames[i - 1]!.seq, `sequence numbers go up: ${fr.seq} after ${frames[i - 1]!.seq}`);
-			if (fr.fnv === black && !exact && !pictures) return;
-			const n = made.get(fr.fnv);
-			assert.ok(n !== undefined, `frame ${i} (fnv ${fr.fnv}) is not a frame the source made`);
-			assert.ok(exact ? last < 0 || n === last + 1 : n >= last, `frame ${i} is the pattern's frame ${n}, after ${last}`);
-			last = n;
-			pictures++;
-		});
-		assert.ok(pictures >= (exact ? count : count / 2), `${pictures} of ${count} frames are pictures`);
-		// The kernel's timer delivers at most one frame per interval: its ticks keep the grid from STREAMON (late
-		// ones skip, never rush), so only the first frame's lateness shortens the span, by less than an interval.
-		assert.ok(frames.at(-1)!.ms >= (frames.at(-1)!.seq - frames[0]!.seq - 1) * 1000 / fps * 0.95, `${frames.at(-1)!.ms} ms for ${count} frames at ${fps} fps`);
-	};
-	for (const { worker, shared, name } of TRANSPORTS) test(`camera: a guest captures the source's frames through V4L2 /dev/video0, I420, NV12 and YUYV (${name})`, { skip: noCaptureTools }, async (t) => {
-		const made = new Map<string, number>();
-		const streams: string[] = [];
-		const src = sdk.patternSource((n, frame) => made.set(fnv1a(frame), n));
-		const vm = await boot(t, {
-			log: () => {}, disks: [], worker, shared,
-			camera: { read: src.read, onStream: (f) => streams.push(f ? `${f.pixelFormat} ${f.width}x${f.height} ${f.fps}` : "stop") },
-		});
-		assert.deepEqual(vm.camera, { format: null });
-		const run = async (cmd: string) => {
-			const r = await vm.exec("sh", ["-c", cmd], { timeout: 120000 });
-			assert.equal(r.exitCode, 0, r.stdout + r.stderr);
-			return r.stdout + r.stderr;
-		};
-		assert.match(await run("v=$(cat /sys/class/video4linux/video0/name); echo \"$v\"; ls /dev/video0"), /kwcam\n\/dev\/video0/);
-		assert.deepEqual(streams, [], "nothing told before a program streams");
-		assertStream(await run("kwcap yuyv 320 240 30 12"), made, "YUYV", 320, 240, 30, 12, !worker);
-		assertStream(await run("kwcap nv12 640 480 15 8"), made, "NV12", 640, 480, 15, 8, !worker);
-		assertStream(await run("kwcap i420 640 480 30 8"), made, "I420", 640, 480, 30, 8, !worker);
-		// A size between two is taken to the nearest one; read() gives whole frames too.
-		const r = await run("kwcap yuyv 1000 700 30 3 '' read");
-		assert.match(r, /format YUYV 1280x720, 30 fps asked, expbuf n\/a/);
-		const rf = [...r.matchAll(/^frame \d+ seq - bytes (\d+) fnv ([0-9a-f]{8})/gm)];
-		assert.equal(rf.length, 3);
-		for (const m of rf) assert.ok(made.has(m[2]!) || (worker && m[2] === blackFnv("YUYV", 1280, 720)), `read() frame ${m[2]}`);
-		assert.deepEqual(streams, ["YUYV 320x240 30", "stop", "NV12 640x480 15", "stop", "I420 640x480 30", "stop", "YUYV 1280x720 30", "stop"]);
-		await new Promise((r) => setTimeout(r, 600)); // a worker's stats are at most 500 ms old
-		const st = vm.stats().camera;
-		assert.ok(st && st.starts === 4 && st.stops === 4 && st.frames >= 31 && (worker || st.blackFrames === 0), JSON.stringify(st));
-		assert.deepEqual(vm.camera, { format: null });
-	});
-	test("camera: without a picture the guest gets black frames at its rate; without the option no /dev/video0", { skip: noCaptureTools }, async (t) => {
-		const vm = await boot(t, { log: () => {}, disks: [], camera: true });
-		const r = await vm.exec("sh", ["-c", "kwcap nv12 320 240 10 5"], { timeout: 120000 });
-		assert.equal(r.exitCode, 0, r.stdout + r.stderr);
-		const r1 = await vm.exec("sh", ["-c", "kwcap h264 320 240 30 1; dmesg | grep kwcam"], { timeout: 60000 });
-		assert.match(r1.stderr, /kwcap: \/dev\/video0 does not list H\.264/, "no H.264 without a source that makes it");
-		assert.match(r1.stdout, /kwcam: video0, YUV420, NV12, YUYV up to 1280x720/);
-		const frames = kwcapFrames(r.stdout);
-		assert.equal(frames.length, 5);
-		for (const f of frames) assert.equal(f.fnv, blackFnv("NV12", 320, 240));
-		assert.ok(frames.at(-1)!.ms >= 3 * 100 * 0.95, r.stdout); // as assertStream()'s
-		// kwcap took 5; the timer may have filled one of its buffers more before its STREAMOFF.
-		const cs = vm.stats().camera;
-		assert.ok(cs && cs.starts === 1 && cs.stops === 1 && cs.frames >= 5 && cs.frames <= 9 && cs.blackFrames === cs.frames, JSON.stringify(cs));
-		const vm2 = await boot(t, { log: () => {}, disks: [] });
-		const r2 = await vm2.exec("sh", ["-c", "ls /dev/video0; dmesg | grep kwcam"], { timeout: 60000 });
-		assert.match(r2.stderr, /\/dev\/video0: No such file/);
-		assert.match(r2.stdout, /kwcam: no host camera/);
-		assert.equal(vm2.camera, undefined);
-	});
-
-	// H.264 (kwcam's compressed format): the source encodes (patternSource's h264: camera-h264.ts H264Pattern, frames by
-	// its clock), the guest copies the stream; kwcap h264 prints each chunk with its key-frame flag.
-	type Made = Map<string, { n: number; key: boolean; bytes: number }>;
-	const kwcapChunks = (out: string) => [...out.matchAll(/^frame (\d+) seq (\d+) bytes (\d+) fnv ([0-9a-f]{8}) ms ([\d.]+) key ([01])$/gm)]
-		.map((m) => ({ seq: Number(m[2]), bytes: Number(m[3]), fnv: m[4]!, ms: Number(m[5]), key: m[6] === "1" }));
-	const h264Source = (made: Made, streams: string[], start = 0): import("../js/node.ts").CameraSource => {
-		const src = sdk.patternSource(undefined, { h264: true, start, onChunk: (n, c, key) => made.set(fnv1a(c), { n, key, bytes: c.length }) });
-		return {
-			...src,
-			onStream: (f, sink) => {
-				streams.push(f ? `${f.pixelFormat} ${f.width}x${f.height} ${f.fps}${f.bitrate ? ` ${f.bitrate} ${f.keyInterval}` : ""}` : "stop");
-				src.onStream!(f, sink);
-			},
-		};
-	};
-	/**
-	 * Each chunk is one the source made, bit for bit, with its size and key-frame flag; they come in the order made,
-	 * each once; the first is a key frame, and a gap (chunks dropped) only ever ends at one; sequence numbers count
-	 * the chunks and timestamps go up. Gives the source's numbers of the chunks and the gaps.
-	 */
-	const assertChunks = (out: string, made: Made, count: number) => {
-		const cs = kwcapChunks(out);
-		assert.equal(cs.length, count, out);
-		let last = -1, gaps = 0;
-		const ns: number[] = [];
-		cs.forEach((c, i) => {
-			const m = made.get(c.fnv);
-			assert.ok(m, `chunk ${i} (fnv ${c.fnv}) is not one the source made`);
-			assert.equal(c.bytes, m.bytes, `chunk ${i}'s size`);
-			assert.equal(c.key, m.key, `chunk ${i}'s key-frame flag`);
-			if (!i) assert.ok(c.key, "the first chunk is a key frame");
-			else {
-				assert.ok(m.n > last, `chunk ${i} is the source's ${m.n}, after its ${last}: in order and once`);
-				if (m.n !== last + 1) {
-					assert.ok(m.key, `a gap (${last} to ${m.n}) ends at a key frame`);
-					gaps++;
-				}
-				assert.equal(c.seq, cs[i - 1]!.seq + 1, "sequence numbers count the chunks");
-				assert.ok(c.ms > cs[i - 1]!.ms, `timestamps go up (${cs[i - 1]!.ms}, ${c.ms})`);
-			}
-			last = m.n;
-			ns.push(m.n);
-		});
-		return { ns, gaps, keys: cs.flatMap((c, i) => (c.key ? [i] : [])), cs };
-	};
-	for (const { worker, shared, name } of TRANSPORTS) test(`camera: H.264 the source encodes reaches the guest chunk for chunk, in order and once, key frames where the controls say; a guest that stops taking it loses chunks only up to a key frame (${name})`, { skip: noCaptureTools }, async (t) => {
-		const made: Made = new Map(), streams: string[] = [];
-		const vm = await boot(t, { log: () => {}, disks: [], worker, shared, camera: h264Source(made, streams) });
-		const run = async (cmd: string) => {
-			const r = await vm.exec("sh", ["-c", cmd], { timeout: 120000 });
-			assert.equal(r.exitCode, 0, r.stdout + r.stderr);
-			return r.stdout + r.stderr;
-		};
-		assert.match(await run("dmesg | grep kwcam"), /kwcam: video0, YUV420, NV12, YUYV and H\.264 \(the host's encoder\)/);
-		const a = assertChunks(await run("kwcap h264 320 240 30 40 > /tmp/a.txt 2>&1; cat /tmp/a.txt"), made, 40);
-		assert.equal(a.gaps, 0);
-		assert.deepEqual(a.keys, [0, 30], "a key frame first and every second (the GOP size follows the rate)");
-		assert.match(await run("tail -1 /tmp/a.txt"), /format H264 320x240, 30 fps asked, expbuf ok, compressed, sizeimage 115200, frameioc refused/);
-		assert.ok(a.cs.at(-1)!.ms >= 39 * 1000 / 30 * 0.8, `${a.cs.at(-1)!.ms} ms for 40 chunks at 30 fps`);
-		// the controls: a GOP of 12, a bitrate, a key frame forced after the 16th
-		const b = assertChunks(await run("kwcap h264 640 480 30 40 '' mmap '' gop=12 bitrate=300000 force=15"), made, 40);
-		assert.equal(b.gaps, 0);
-		assert.deepEqual(b.keys.slice(0, 2), [0, 12]);
-		assert.ok(b.keys[2]! >= 16 && b.keys[2]! <= 22, `the forced key frame soon after the 16th chunk: ${b.keys}`);
-		if (b.keys[2]! + 12 < 40) assert.equal(b.keys[3], b.keys[2]! + 12, `the GOP counts from it: ${b.keys}`);
-		// read(): one chunk a read
-		const r = await run("kwcap h264 320 240 15 6 '' read");
-		const rf = [...r.matchAll(/^frame \d+ seq - bytes (\d+) fnv ([0-9a-f]{8})/gm)];
-		assert.equal(rf.length, 6, r);
-		for (const m of rf) assert.equal(made.get(m[2]!)?.bytes, Number(m[1]), `read() chunk ${m[2]}`);
-		// the guest stops taking buffers for 2.5 s: its four fill, 32 more wait at the host, the rest up to a key frame are dropped
-		const c = assertChunks(await run("kwcap h264 320 240 30 75 '' mmap '' stall=5:2500"), made, 75);
-		assert.ok(c.gaps >= 1, `a gap after the stall: ${c.ns.join(" ")}`);
-		// (a control a program set stays set, as the format does: the later streams keep them)
-		assert.deepEqual(streams, ["H264 320x240 30 230400 30", "stop", "H264 640x480 30 300000 12", "stop", "H264 320x240 15 300000 12", "stop", "H264 320x240 30 300000 12", "stop"]);
-		await new Promise((r) => setTimeout(r, 600)); // a worker's stats are at most 500 ms old
-		const st = vm.stats().camera!;
-		assert.ok(st.chunks && st.chunks.dropped > 0 && st.chunks.delivered >= 161 && st.chunks.tooLarge === 0 && st.blackFrames === 0, JSON.stringify(st));
-	});
-
-	test("sound: worker mode delivers PCM via SharedArrayBuffer SoundSink.onRing without wake messages (Alpine)", { skip: noAlpine }, async (t) => {
+	test("sound: worker mode delivers PCM via SharedArrayBuffer SoundSink.onRing without wake messages (Win32)", { skip: noAlpine }, async (t) => {
 		let reader: InstanceType<typeof sdk.SoundRingReader> | undefined;
 		let totalFrames = 0;
 		const formats = new Set<string>();
@@ -2342,74 +2166,6 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		assert.equal(vm2.soundIn?.capturing, true);
 		await b.waitFor(/kwrec: 24000 frames, \d+ overrun\(s\)[\s\S]*recorded/);
 		assert.equal(ev2.at(-1), "close", ev2.join(","));
-		vm2.write("poweroff\n");
-		assert.equal((await vm2.exited).code, 0);
-	});
-
-	test("snapshot() while a guest streams the camera: the stream is replayed to the new source and the capture goes on", { skip: noCaptureTools }, async (t) => {
-		const opts = (streams: string[], made: Map<string, number>) => {
-			const src = sdk.patternSource((n, frame) => made.set(fnv1a(frame), n));
-			return {
-				log: () => {}, vsock: false, disks: [],
-				camera: { read: src.read, onStream: (f: CameraFormat | null) => streams.push(f ? `${f.pixelFormat} ${f.width}x${f.height} ${f.fps}` : "stop") },
-			};
-		};
-		const s1: string[] = [], m1 = new Map<string, number>();
-		const vm = await boot(t, opts(s1, m1));
-		const a = screen(vm);
-		await a.waitFor(PROMPT);
-		vm.write("kwcap yuyv 320 240 10 30 > /tmp/k.txt; tail -1 /tmp/k.txt; echo captured\n"); // 3 s
-		await waitEvent(s1, "YUYV 320x240 10");
-		await new Promise((r) => setTimeout(r, 500));
-		const snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
-		assert.deepEqual(snap.devices.camera, { format: { pixelFormat: "YUYV", width: 320, height: 240, fps: 10, bytes: 153600 } });
-		await vm.exited;
-		assert.equal(s1.at(-1), "stop", "the stopped machine's stream stopped at its source");
-		await assert.rejects(boot(t, { ...opts([], new Map()), camera: false, restore: snap }), /the snapshot has a camera device/);
-		const s2: string[] = [], m2 = new Map<string, number>();
-		const vm2 = await boot(t, { ...opts(s2, m2), restore: snap });
-		const b = screen(vm2);
-		assert.deepEqual(s2, ["YUYV 320x240 10"], "replayed to the new source");
-		assert.deepEqual(vm2.camera, { format: { pixelFormat: "YUYV", width: 320, height: 240, fps: 10, bytes: 153600 } });
-		await b.waitFor(/frame 29 seq \d+ bytes 153600 fnv ([0-9a-f]{8})[^\n]*\n[\s\S]*captured/);
-		const last = /frame 29 seq \d+ bytes 153600 fnv ([0-9a-f]{8})/.exec(b.s.text)![1]!;
-		assert.ok(m2.has(last), "the last frame is the new source's");
-		assert.deepEqual(s2, ["YUYV 320x240 10", "stop"]);
-		vm2.write("poweroff\n");
-		assert.equal((await vm2.exited).code, 0);
-	});
-
-	for (const { worker, shared, name } of TRANSPORTS) test(`snapshot() while a guest streams H.264: the new source's stream goes on at a key frame (${name})`, { skip: noCaptureTools }, async (t) => {
-		const opts = (made: Made, streams: string[], h264 = true, start = 0) => ({
-			log: () => {}, vsock: false, disks: [], worker, shared,
-			camera: h264 ? h264Source(made, streams, start) : { read: () => false },
-		});
-		const m1: Made = new Map(), s1: string[] = [];
-		const vm = await boot(t, opts(m1, s1));
-		const a = screen(vm);
-		await a.waitFor(PROMPT);
-		vm.write("kwcap h264 320 240 10 30 > /tmp/k.txt 2>&1; echo captured\n"); // 3 s
-		await waitEvent(s1, "H264 320x240 10 76800 10");
-		await new Promise((r) => setTimeout(r, 1200));
-		const snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
-		assert.deepEqual(snap.devices.camera, { format: { pixelFormat: "H264", width: 320, height: 240, fps: 10, bytes: 115200, bitrate: 76800, keyInterval: 10 }, compressed: ["H264"] });
-		await vm.exited;
-		assert.equal(s1.at(-1), "stop", "the stopped machine's stream stopped at its source");
-		await assert.rejects(boot(t, { ...opts(new Map(), [], false), restore: snap }), /offers H264, which this camera does not make/);
-		const m2: Made = new Map(), s2: string[] = [];
-		const vm2 = await boot(t, { ...opts(m2, s2, true, 1000), restore: snap });
-		const b = screen(vm2);
-		assert.deepEqual(s2, ["H264 320x240 10 76800 10"], "replayed to the new source");
-		await b.waitFor(/captured/);
-		vm2.write("cat /tmp/k.txt; echo listed\n");
-		await b.waitFor(/kwcap: 30 frames[^\n]*\n[\s\S]*listed/);
-		// (the new source numbers its frames from 1000: other pictures, other bytes)
-		const c = assertChunks(b.s.text.replace(/\r/g, ""), new Map([...m1, ...m2]), 30);
-		const at = c.ns.findIndex((n) => n >= 1000);
-		assert.ok(at > 0 && c.ns.slice(at).every((n) => n >= 1000), `the old source's chunks, then the new one's: ${c.ns.join(" ")}`);
-		assert.ok(c.cs[at]!.key, "the first after the restore is a key frame");
-		assert.equal(c.ns[at], 1000, "the new source's first chunk");
-		assert.deepEqual(s2, ["H264 320x240 10 76800 10", "stop"]);
 		vm2.write("poweroff\n");
 		assert.equal((await vm2.exited).code, 0);
 	});

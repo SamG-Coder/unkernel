@@ -34,7 +34,6 @@ import { capitalize } from "../format.ts";
 import { KW } from "../kw.ts";
 import { useStore, type Options as Opts } from "../store.ts";
 import { autoFont } from "../ui.ts";
-import { chooseExitNode } from "../tailscale.ts";
 import { StorageQuota, useStorageEstimate } from "./StorageQuota.tsx";
 
 /** A field changed: the store's option of its name, or the font size (applied at once). */
@@ -42,8 +41,6 @@ export function onField(e: Event | ChangeEvent<HTMLInputElement | HTMLSelectElem
 	const t = e.target as HTMLInputElement | HTMLSelectElement;
 	if (!t.name) return;
 	let v = t.value;
-	// The exit node's typed name: chosen once the field is left or Enter pressed (TailscaleSettings.tsx), not on each key.
-	if (t.name === "tsexit" && t.type === "text") { if (e.type === "change") chooseExitNode(t.value); return; }
 	if (t instanceof HTMLInputElement && t.type === "checkbox") v = (t.checked ? t.dataset.on : t.dataset.off) ?? "";
 	else if (t instanceof HTMLInputElement && t.type === "range") v = t.dataset.values?.split(",")[openStop(t, +t.value)] ?? "";
 	else if (t instanceof HTMLInputElement && t.type === "radio" && !t.checked) return;
@@ -61,7 +58,6 @@ function openStop(t: HTMLInputElement, i: number): number {
 }
 
 const pick = (name: string, v: string) => (name === "font" ? KW.ui!.setFont(v)
-	: name === "tsexit" ? chooseExitNode(v)
 	: name === "theme" ? KW.ui!.setTheme(v)
 	: name === "termtheme" ? KW.ui!.setTermTheme(v)
 	: name === "termglass" ? KW.ui!.setTermGlass(v)
@@ -435,8 +431,6 @@ export function DisplayOptions() {
 				<Check id="opt-sound" name="sound" on="on" off="off" value={o.sound} label="Sound" note="ALSA and /dev/dsp" />
 				<Check id="opt-mic" name="mic" on="on" off="off" value={o.mic} label="Microphone" blocked={o.sound === "off"}
 					note={o.sound === "off" ? "Off: needs Sound" : "ALSA capture; the browser asks for the microphone only when a program records"} />
-				<Check id="opt-cam" name="cam" on="on" off="off" value={o.cam} label="Camera"
-					note="V4L2 /dev/video0; the browser asks for the camera only when a program streams" />
 			</Checks>
 		</OptionsForm>
 	);

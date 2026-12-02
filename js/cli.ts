@@ -5,7 +5,7 @@
 // Usage below (`unkernel --help`); exit codes: 0 power off, 1 halt (or boot
 // failure), 2 restart, 124 --timeout, 253 panic, 254 wasm trap, 255 fatal.
 
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
 import { availableParallelism } from "node:os";
@@ -13,7 +13,6 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import type { BlockDevice } from "./core/block.ts";
 import type { DiskSpec, NetSpec } from "./core/devices.ts";
-import type { TailscaleEvent } from "./core/tailscale/client.ts";
 import type { DisplayMode } from "./core/display.ts";
 import type { InputState } from "./core/input.ts";
 import type { KernelHandle } from "./core/instance.ts";
@@ -24,17 +23,11 @@ import type { ProfileOptions } from "./core/profile.ts";
 import type { JitStats, KwemuStats } from "./core/jit.ts";
 import type { FetchDistroProgress } from "./node/distro-fetch.ts";
 
-// Node's compile cache (V8's code cache and, from a checkout, the sources
-// with their types stripped), on before the SDK's modules load: they come in
-// one dynamic import (node/cli-imports.ts), since static imports compile
-// before this runs (this file is stripped every time). A checkout's `node
-// js/cli.ts --help` takes 88-98 ms instead of 155-170 (Node 24.22,
-// 2026-11-22). Not in the SDK: only this entry turns it on.
 nodeModule.enableCompileCache?.();
 const {
-	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, FakeGattCentral, FakeSerialBackend, FakeUsbBackend, KernelInstance, VirtualLeController, fakeDemoPeripheral, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
-	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
-	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
+	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KernelInstance, NetStack, bundledBoot, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
+	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, inspectPeHeader, isCheckout,
+	moduleIsMemory64, nodeFs, nodePlatform, openDisk, smpKernelFromBundle, symbolizeProfile, wispBackend,
 } = await import("./node/cli-imports.ts");
 
 // Next to this file, like the Node entry's (this module is an entry too, so
@@ -43,30 +36,25 @@ const {
 const bundledKernelUrl = new URL("./unkernel.wasm", import.meta.url);
 const fetchDistro = distroFetcher(new URL("..", import.meta.url));
 
-const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro alpine|debian|none|FILE|URL]
+const USAGE = `Usage: unkernel [program.exe | kernel.wasm | --kernel kernel.wasm] [--exe FILE.exe [-- ARGS...]]
+       [--distro win32|none|FILE|URL]
        [--initrd none|NAME|file.cpio[.gz]] [--append "cmdline"] [--user NAME]
        [--mem MiB] [--timeout seconds] [--input "text"] [--input-delay seconds]
        [--size COLSxROWS] [--stats] [--profile FILE [--profile-hz N] [--profile-insns N] [--profile-root DIR]]
        [--disk image.ext4[:ro]|URL[:ro]]... [--snapshot]
        [--data FILE [--data-template FILE.kwsparse.gz]]
        [--no-net | --net-wisp URL] [--net-mtu N] [--no-jit] [--display[=WxH[@DPI]]] [--gpu]
-       [--tailscale] [--tailscale-authkey KEY] [--tailscale-state FILE] [--tailscale-login-server URL]
-       [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
-       [--tailscale-exit-node NAME]
-       [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--serial] [--bluetooth] [--usb] [--worker[=shared|messages]] [--cpus N]
-       [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
+       [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--no-vsock] [--shm] [--worker[=shared|messages]] [--cpus N]
+       [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]...
        [--restore FILE]
 
-With no arguments it boots Alpine on the bundled kernel, interactive on this
-terminal; Ctrl-] quits. The bundled kernel (unkernel.wasm: vmlinux32.wasm with
-a small base initramfs, its command line, the data disk template and the patch
-to the SMP kernel in custom sections) mounts a distro image read-only under an
-overlay root and runs its /sbin/init; the root's changes go to the data disk's
-/data/distros/NAME/ with --data, else to memory. Without a distro it starts the
-base shell (busybox and the kw tools).
+With no arguments it boots the Win32 (Wine + box64) guest image on the bundled
+kernel, interactive on this terminal; Ctrl-] quits. Pass --exe path/to/app.exe
+(or a .exe / .msi / .bat file as the first argument) to mount its host folder
+at /mnt/winhost and run it directly via winrun, exiting with its exit code.
 
---distro picks the distro image: alpine (the default) or debian, none (the
-base shell), an image FILE, or an http(s) URL served with Range support. An
+--distro picks the distro image: win32 (the default), none (the base shell),
+an image FILE, or an http(s) URL served with Range support.
 image is an erofs or ext4 file system labelled kwroot, attached read-only as
 /dev/wda, before any --disk and --data, and never written. A NAME is, in a
 source checkout, vendor/build/distro/NAME.erofs (or NAME.ext4 when there is no
@@ -116,20 +104,6 @@ Networking (a user-mode NAT of TCP and UDP over host sockets) is on by
 default: --no-net disables it, --net-mtu N sets the MTU handed out by DHCP.
 The guest is 10.0.2.15, gateway 10.0.2.2 (= host 127.0.0.1), DNS 10.0.2.3.
 --net-wisp URL sends the guest's TCP and UDP through a Wisp server instead.
---tailscale (or any --tailscale-* option) also joins a tailnet: the guest
-reaches its peers' 100.x addresses through a Tailscale node relayed over
-DERP, and they reach the guest, which gets the address on a tailscale0
-interface (--tailscale-rewrite: not; 10.0.2.15 is mapped to it instead).
-The key is --tailscale-authkey KEY, else TS_AUTHKEY from the environment
-(read only when a --tailscale* option is given; it turns nothing on by
-itself), else the saved state; without one the login is interactive (the
-URL is printed). --tailscale-accept-routes adds the peers' subnet routes,
---tailscale-exit-node NAME sends all other IPv4 traffic and DNS through
-that peer (its MagicDNS name, host name or 100.x address; it must offer
-itself as an exit node), and none to the backend while it cannot,
---tailscale-login-server URL names the control server (headscale's
-server_url; default Tailscale's), --tailscale-hostname NAME the node (default
-unkernel), --tailscale-state FILE keeps its keys between runs (made 0600).
 
 kwemu's JIT tier (hot guest code compiled to WebAssembly) is offered by default;
 --no-jit runs the interpreter only (a kernel built without the JIT never
@@ -200,17 +174,6 @@ program's rate), once from the first capture on, then silence. --sound-in
 records a 440 Hz tone instead. Try arecord -d 2 -f S16_LE -r 48000 x.wav
 (alsa-utils), or dd if=/dev/dsp bs=8000 count=1 (8 kHz U8 mono).
 
---camera gives the guest a camera (kwcam: V4L2 /dev/video0, YUYV and NV12,
-320x240, 640x480 and 1280x720 at 5 to 30 frames a second) that shows a test
-pattern: colour bars scrolling 4 pixels a frame and the frame number. Try
-v4l2-ctl --list-formats-ext and v4l2-ctl --stream-mmap --stream-count=30
---stream-to=f.raw (v4l-utils), or ffmpeg -f v4l2 -i /dev/video0 -frames 30
-f.mkv. --camera=h264 also offers H.264, as a camera that encodes: a
-synthetic stream (grey, the frame number and a moving block, a key frame a
-second or as the GOP size control says) that the guest copies, e.g. ffmpeg
--f v4l2 -input_format h264 -video_size 1280x720 -i /dev/video0 -c:v copy
-out.mkv. Without it there is no /dev/video0.
-
 The guest has a vsock device (kwvsock: AF_VSOCK, guest CID 3, host CID 2)
 with nothing listening on the host, so guest connections to CID 2 are
 refused; the SDK's vm.vsock listens and connects. --no-vsock leaves it out:
@@ -230,37 +193,10 @@ SDK's vm.connect()), not the network, so it works with --no-net too, and it
 needs vsock. Half-closes pass through; a refused guest port resets the host
 connection.
 
---wasi (prototype) runs the guest's WASI programs (wasm32-wasi .wasm files,
-preview 1 or 0, executable, run by path; wasi-threads too) on this host's
-wasm engine, each in a worker thread of its own (one per wasm thread): the
-guest's binfmt_misc hands them to kwwasi (/usr/lib/kw/kwwasi, a link to
-kwbox), which talks to the host over vsock port 1021 and does the program's
-file and socket I/O in the guest, as that process; killing kwwasi ends the
-program. It needs vsock, and kwwasi registered in
-the guest (the kw layer's /usr/lib/kw/rc does it at boot, also in the base
-shell).
-
 --shm gives the guest kwshm (/dev/kwshm: guest programs export shmem files to
 the host, which reads and writes their pages in place; the SDK's vm.shm). The
 CLI itself opens nothing; it is there for kwtest's checks. Without it there is
 no /dev/kwshm.
-
---serial gives the guest serial ports (kwserial: /dev/ttyACM0 to ttyACM3) with a
-loopback on /dev/ttyACM0 (what the guest writes there it reads back; the input
-signals are all low) and nothing on the others (an open fails with ENODEV).
-There is no real serial port on Node; the page attaches Web Serial ports.
-
---bluetooth gives the guest a Bluetooth adapter (kwbt: hci0, an emulated LE
-controller, VirtualLeController) whose only device is a fake BLE peripheral,
-"unkernel fake" (battery level, a heart rate that ticks while subscribed, and
-a loopback characteristic that notifies what is written to it). BlueZ in the
-guest (apt install bluez; bluetoothctl) scans, connects and uses it. There is
-no real Bluetooth on Node; the page attaches the browser's Web Bluetooth.
---usb gives the guest a USB host controller (kwusb: a root hub with 4 ports)
-with the SDK's test device on port 1 (FakeUsbBackend: a vendor-class bulk
-loopback, an interrupt IN endpoint and an isochronous one, and a HID interface
-that is hidden as WebUSB would make it; lsusb shows 1209:0001). Node has no
-real USB device; the page attaches WebUSB devices.
 
 Interactive when stdin is a TTY (raw mode; Ctrl-] quits). With --input, the text
 is typed into the console after boot (\\n = Enter, ^C = Ctrl-C, {N} = pause N
@@ -274,7 +210,7 @@ Snapshots: {save=FILE} in --input saves the running machine to FILE and lets
 it run on, {suspend=FILE} saves it and stops it (exit 0, no clean shutdown),
 and --restore FILE resumes one instead of booting, with the same kernel (the
 snapshot carries the memory size; --mem, --initrd and --append do not apply)
-and the same devices (--no-net, --no-vsock, --display, --sound, --sound-in, --camera and --shm as
+and the same devices (--no-net, --no-vsock, --display, --sound, --sound-in and --shm as
 when it was saved), with or without --worker, and on as many CPUs (--cpus
 defaults to the snapshot's; another count is refused). --mount directories survive
 (without --worker), with the guest's open files on them: pass the same
@@ -298,7 +234,10 @@ Exit codes: 0 power off, 1 halt (kwtest on failure) or boot failure, 2 restart,
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 
-const args = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const sepIdx = rawArgs.indexOf("--");
+const args = sepIdx >= 0 ? rawArgs.slice(0, sepIdx) : rawArgs;
+const exeExtraArgs = sepIdx >= 0 ? rawArgs.slice(sepIdx + 1) : [];
 if (args.includes("--help") || args.includes("-h")) {
 	process.stdout.write(`${USAGE}\n`);
 	process.exit(0);
@@ -309,7 +248,10 @@ const opt = (name: string, def?: string): string | undefined => {
 };
 const flag = (name: string) => args.includes(`--${name}`);
 
-const positional = args[0] && !args[0].startsWith("--") ? args[0] : undefined;
+const rawPositional = args[0] && !args[0].startsWith("--") ? args[0] : undefined;
+const isWinPositional = !!rawPositional && /\.(exe|msi|bat|cmd|com)$/i.test(rawPositional);
+const exeArg = opt("exe") ?? (isWinPositional ? rawPositional : undefined);
+const positional = isWinPositional ? undefined : rawPositional;
 const diskSpecs = args.flatMap((a, i) => (a === "--disk" ? [args[i + 1]!] : []));
 const initrdArg = opt("initrd");
 const appendArg = opt("append");
@@ -323,13 +265,13 @@ if (restorePath) {
 		process.exit(1);
 	}
 }
-// --distro NAME|FILE|URL|none; by default alpine, unless the boot is a custom
+// --distro NAME|FILE|URL|none; by default win32, unless the boot is a custom
 // one (--initrd, --append, --disk). A restore defaults to the distro image the
 // snapshot names (its path or URL), if it had one.
 const distroArg = opt("distro");
 const snapDistro = restore?.disks[0]?.identity.startsWith("distro ") ? restore.disks[0].name : undefined;
 const distroOpt = distroArg === "none" ? undefined : distroArg ?? (restore ? snapDistro
-	: initrdArg !== undefined || appendArg !== undefined || diskSpecs.length ? undefined : "alpine");
+	: initrdArg !== undefined || appendArg !== undefined || diskSpecs.length ? undefined : "win32");
 // --disk without --distro boots root=/dev/wda without an initramfs (unless --initrd says otherwise).
 const diskBoot = diskSpecs.length > 0 && !distroOpt;
 const initrdOpt = initrdArg ?? (diskBoot ? "none" : "bundled");
@@ -426,7 +368,7 @@ let progressOpen = false;
 // the kernel cannot mount erofs), else fetchDistro() (a download once).
 let distro: string | undefined;
 if (distroOpt) {
-	const how = distroArg === undefined ? "the default distro, alpine" : `--distro ${distroOpt}`;
+	const how = distroArg === undefined ? "the default distro, win32" : `--distro ${distroOpt}`;
 	if (/^https?:\/\//.test(distroOpt)) distro = distroOpt;
 	else if (/^[a-z0-9]+$/.test(distroOpt) && !existsSync(distroOpt)) {
 		const at = (ext: string) => path.join(root, "vendor/build/distro", `${distroOpt}.${ext}`);
@@ -508,25 +450,9 @@ const log = (m: string) => process.stderr.write(m + "\n");
 const wisp = opt("net-wisp");
 const mtu = opt("net-mtu");
 const useNet = !flag("no-net");
-// --tailscale*: the network is a spec with `tailscale` (in both modes), its state kept in a file.
-// Only a flag turns it on; TS_AUTHKEY in the environment is then a source for the key, never a switch.
-const tsStatePath = opt("tailscale-state");
-if (tsStatePath && existsSync(tsStatePath)) chmodSync(tsStatePath, 0o600); // the node's keys
-const tsArgs = useNet ? tailscaleArgs(args, process.env) : undefined;
-const tailscale = tsArgs && {
-	...tsArgs,
-	state: tsStatePath && existsSync(tsStatePath) ? JSON.parse(readFileSync(tsStatePath, "utf8")) : undefined,
-};
-const onTailscale = (e: TailscaleEvent) => {
-	if (e.type === "authurl") log(`[tailscale] to log in, visit ${e.url}`);
-	else if (e.type === "state" && tsStatePath) {
-		writeFileSync(tsStatePath, JSON.stringify(e.state, null, 2) + "\n", { mode: 0o600 });
-		chmodSync(tsStatePath, 0o600); // mode applies only to a new file
-	}
-};
-// With --worker (or --tailscale-*) the network is a spec.
-const netSpec: NetSpec | undefined = useNet && (worker || tailscale)
-	? { kind: "net", backend: wisp ? { kind: "wisp", servers: wisp } : { kind: "direct" }, hostLoopback: !wisp, mtu: mtu ? Number(mtu) : undefined, tailscale }
+// With --worker the network is a spec.
+const netSpec: NetSpec | undefined = useNet && worker
+	? { kind: "net", backend: wisp ? { kind: "wisp", servers: wisp } : { kind: "direct" }, hostLoopback: !wisp, mtu: mtu ? Number(mtu) : undefined }
 	: undefined;
 const net = !useNet || netSpec ? undefined : new NetStack({
 	backend: wisp ? wispBackend(wisp, { log }) : directBackend(),
@@ -558,13 +484,6 @@ try {
 	process.stderr.write(`[host] --sound-in-wav: ${(e as Error)?.message ?? e}\n`);
 	process.exit(1);
 }
-// --camera (node/camera.ts).
-const cameraArg = args.find((a) => a === "--camera" || a.startsWith("--camera="));
-if (cameraArg && cameraArg !== "--camera" && cameraArg !== "--camera=h264") {
-	process.stderr.write(`[host] ${cameraArg}: --camera or --camera=h264\n`);
-	process.exit(1);
-}
-const camera = cliCamera(cameraArg === "--camera=h264" ? "h264" : !!cameraArg, log);
 
 // --mount HOSTDIR:GUESTPATH[:ro] (repeatable): host directories through nodeFs().
 const mounts: MountsOption = {};
@@ -582,8 +501,22 @@ for (const [i, a] of args.entries()) {
 	}
 	mounts[m[2]!] = { fs: nodeFs(dir), readOnly: m[3] === "ro" };
 }
+// --exe FILE.exe: mount its parent directory at /mnt/winhost so Wine can run it directly.
+let exeGuestPath: string | undefined;
+if (exeArg) {
+	const resolved = path.resolve(exeArg);
+	if (!existsSync(resolved) || !statSync(resolved).isFile()) {
+		process.stderr.write(`[host] --exe: ${rel(resolved)} is not a file\n`);
+		process.exit(1);
+	}
+	const pe = inspectPeHeader(new Uint8Array(readFileSync(resolved).subarray(0, 4096)));
+	if (pe) log(`[win32] ${path.basename(resolved)}: PE ${pe.arch} (${pe.is64Bit ? "64-bit" : "32-bit"}, ${pe.subsystem})`);
+	const dir = path.dirname(resolved);
+	mounts["/mnt/winhost"] = { fs: nodeFs(dir) };
+	exeGuestPath = `/mnt/winhost/${path.basename(resolved)}`;
+}
 if (Object.keys(mounts).length && flag("no-vsock")) {
-	process.stderr.write("[host] --mount needs vsock (the 9p server and kwtty run over it); drop --no-vsock\n");
+	process.stderr.write("[host] --mount / --exe needs vsock (the 9p server and kwtty run over it); drop --no-vsock\n");
 	process.exit(1);
 }
 
@@ -599,16 +532,12 @@ for (const [i, a] of args.entries()) {
 	}
 	forwards.push({ host, guest });
 }
-if (flag("wasi") && flag("no-vsock")) {
-	process.stderr.write("[host] --wasi needs vsock (kwwasi connects over it); drop --no-vsock\n");
-	process.exit(1);
-}
 if (forwards.length && flag("no-vsock")) {
 	process.stderr.write("[host] --forward needs vsock (kwtty connects in the guest); drop --no-vsock\n");
 	process.exit(1);
 }
 
-const interactive = process.stdin.isTTY && !scripted;
+const interactive = process.stdin.isTTY && !scripted && !exeGuestPath;
 let vm: KernelHandle;
 let vmReady!: (vm: KernelHandle) => void;
 const booted = new Promise<KernelHandle>((r) => (vmReady = r));
@@ -677,17 +606,12 @@ try {
 		onInput: (s: InputState) => log(`[host] evdev: keyboard ${s.keyboard ? "open" : "closed"}, mouse ${s.mouse ? "open" : "closed"}, tablet ${s.tablet ? "open" : "closed"}`),
 		sound: sound.option,
 		soundIn: soundIn.option,
-		camera: camera.option,
 		vsock: !flag("no-vsock"),
 		shm: flag("shm"),
-		serial: flag("serial") ? { attach: [new FakeSerialBackend()] } : undefined,
-		bluetooth: flag("bluetooth") ? { attach: new VirtualLeController({ central: new FakeGattCentral([fakeDemoPeripheral()]), address: "02:6B:77:62:74:01", label: "Fake Bluetooth" }) } : undefined,
-		usb: flag("usb") ? { attach: [new FakeUsbBackend()] } : undefined,
 		mounts,
 		restore,
 		distro,
 		profile,
-		onTailscale,
 	};
 	vm = worker ? await createKernelOn(nodePlatform(bundledKernelUrl), {
 		...common, worker: true, disks: diskSpecsOut, net: netSpec,
@@ -697,8 +621,18 @@ try {
 		: await createKernelOn(nodePlatform(bundledKernelUrl), { ...common, disks, net: net ?? netSpec });
 	if (worker) log(`[host] kernel worker: input and frames by ${vm.transport === "shared" ? "shared memory" : "messages"}`);
 	if (vm.distro) log(`[host] distro: ${/^https?:/.test(vm.distro.name) ? vm.distro.name : rel(vm.distro.name)} is /dev/wda (${vm.distro.fs}, label ${vm.distro.label}, ${(vm.distro.size / 1048576).toFixed(1)} MiB, read-only)`);
-	if (flag("wasi")) serveWasiPrograms(vm.vsock!, { log });
 	vmReady(vm);
+	if (exeGuestPath) {
+		void vm.runExe(exeGuestPath, exeExtraArgs, { encoding: "utf8" }).then(async (res) => {
+			if (res.stdout) process.stdout.write(res.stdout);
+			if (res.stderr) process.stderr.write(res.stderr);
+			const code = res.exitCode ?? 1;
+			await vm.stop({ code, reason: `win32 program exited with code ${code}` });
+		}, async (err) => {
+			process.stderr.write(`[win32] failed to run ${exeGuestPath}: ${(err as Error)?.message ?? err}\n`);
+			await vm.stop({ code: 1, reason: "win32 run failed" });
+		});
+	}
 } catch (e) {
 	process.stderr.write(`[host] boot failed: ${(e as Error).stack ?? e}\n`);
 	process.exit(1);
@@ -860,7 +794,6 @@ function finishNow(res: ExitResult): never {
 	if (interactive) process.stdin.setRawMode(false);
 	sound.close(flag("stats") ? vm.stats().sound : undefined);
 	soundIn.close(flag("stats") ? vm.stats().soundIn : undefined);
-	camera.close(flag("stats") ? vm.stats().camera : undefined);
 	if (flag("stats")) {
 		const s = vm.stats();
 		process.stderr.write(`[host] ${path.basename(kernelPath)} (${moduleIsMemory64(module) ? "memory64" : "32-bit memory"}), compile ${tCompile.toFixed(0)} ms, ran ${(s.uptimeMs / 1000).toFixed(2)} s, ` +

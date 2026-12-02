@@ -1,0 +1,192 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 SamG-Coder
+# Win32 PE binfmt_misc interpreter and runtime launcher.
+# Detects the PE target architecture (i386, amd64, arm64) and subsystem
+# (GUI vs CUI/console), ensures box64 + Wine are installed (installing on
+# first use when online), sets up Wayland/Xwayland for GUI apps when available,
+# and executes the Windows program.
+
+set -e
+path=$PATH
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+
+install_only=
+info_only=
+mode=auto
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--kw-install) install_only=1; shift ;;
+	--info) info_only=1; shift ;;
+	--console) mode=console; shift ;;
+	--gui) mode=gui; shift ;;
+	--) shift; break ;;
+	*) break ;;
+	esac
+done
+
+# Inspect PE COFF Machine + Optional Header Subsystem from a file.
+# Prints: "<arch> <subsystem>" (e.g. "amd64 gui", "i386 cui", "arm64 gui").
+inspect_pe() {
+	[ -f "$1" ] || { echo "unknown unknown"; return 0; }
+	pe_off=$(od -An -tu4 -j60 -N4 "$1" 2>/dev/null | tr -d ' \n')
+	case "$pe_off" in ''|*[!0-9]*) echo "unknown unknown"; return 0 ;; esac
+	sig=$(od -An -tx4 -j"$pe_off" -N4 "$1" 2>/dev/null | tr -d ' \n')
+	[ "$sig" = "00004550" ] || { echo "unknown unknown"; return 0; }
+	mach=$(od -An -tx2 -j$((pe_off + 4)) -N2 "$1" 2>/dev/null | tr -d ' \n')
+	sub=$(od -An -tu2 -j$((pe_off + 92)) -N2 "$1" 2>/dev/null | tr -d ' \n')
+	case "$mach" in
+	014c) arch=i386 ;;
+	8664) arch=amd64 ;;
+	aa64) arch=arm64 ;;
+	*) arch=unknown ;;
+	esac
+	case "$sub" in
+	2) subsys=gui ;;
+	3) subsys=cui ;;
+	1) subsys=native ;;
+	*) subsys=unknown ;;
+	esac
+	echo "$arch $subsys"
+}
+
+if [ -n "$info_only" ]; then
+	[ -n "${1:-}" ] || { echo "usage: kw-wine --info FILE.exe" >&2; exit 2; }
+	read -r pe_arch pe_sub <<EOF
+$(inspect_pe "$1")
+EOF
+	printf '%s: arch=%s subsystem=%s\n' "$1" "$pe_arch" "$pe_sub"
+	exit 0
+fi
+
+# Find an installed Wine binary:
+# - For arm64 PE binaries, native arm64 wine runs directly.
+# - For x86_64 / i386 PE binaries, x86_64 Wine (with WoW64) runs under box64.
+find_wine_x86() {
+	for p in /usr/lib/wine/wine64 /usr/bin/wine64 /usr/bin/wine; do
+		if [ -x "$p" ]; then
+			em=$(od -An -tx1 -j18 -N1 "$p" 2>/dev/null | tr -d ' \n')
+			if [ "$em" = "3e" ] || [ "$em" = "03" ]; then
+				echo "$p"
+				return 0
+			fi
+		fi
+	done
+	return 1
+}
+
+find_wine_native() {
+	for p in /usr/lib/wine/wine64 /usr/bin/wine64 /usr/bin/wine; do
+		if [ -x "$p" ]; then
+			em=$(od -An -tx1 -j18 -N1 "$p" 2>/dev/null | tr -d ' \n')
+			if [ "$em" = "b7" ]; then
+				echo "$p"
+				return 0
+			fi
+		fi
+	done
+	return 1
+}
+
+need_x86_wine() {
+	[ ! -x /usr/bin/box64 ] || ! find_wine_x86 >/dev/null 2>&1
+}
+
+install_win32_stack() {
+	if [ "$(id -u)" != 0 ]; then
+		if sudo -n true 2>/dev/null; then
+			sudo -n /usr/local/libexec/kw-wine --kw-install
+			return $?
+		fi
+		echo "kw-wine: root or passwordless sudo is required to install Wine + box64" >&2
+		return 126
+	fi
+	if ! awk '$2 == "00000000" { f = 1 } END { exit !f }' /proc/net/route 2>/dev/null; then
+		echo "kw-wine: offline; connect to the network to install Wine + box64 on first use" >&2
+		return 126
+	fi
+	exec 9>/run/kw-wine.lock && flock 9
+	if need_x86_wine; then
+		gray= reset=
+		[ -t 2 ] && gray='\033[90m' reset='\033[0m'
+		trap 'printf "$reset" >&2; exit 130' INT TERM
+		printf "${gray}[win32] installing box64 and wine64:amd64 (WoW64) on first use...\n" >&2
+		{
+			dpkg --print-foreign-architectures | grep -qx amd64 || dpkg --add-architecture amd64
+			ls /var/lib/apt/lists/*_binary-amd64_Packages* >/dev/null 2>&1 || apt-get update -q
+			apt-get install -y -q --no-install-recommends \
+				box64 wine64:amd64 wine:amd64 libvulkan1:amd64 libgl1:amd64 \
+				libasound2t64:amd64 libx11-6:amd64 libxext6:amd64 libxrender1:amd64 \
+				libxrandr2:amd64 libxfixes3:amd64 libxcursor1:amd64 libxi6:amd64 \
+				libfreetype6:amd64 libfontconfig1:amd64 || {
+				apt-get update -q && apt-get install -y -q --no-install-recommends \
+					box64 wine64:amd64 wine:amd64
+			}
+		} </dev/null >&2
+		printf "$reset" >&2
+		trap - INT TERM
+	fi
+	exec 9>&-
+}
+
+if [ -n "$install_only" ]; then
+	install_win32_stack
+	exit $?
+fi
+
+[ $# -gt 0 ] || { echo "usage: kw-wine [--console|--gui] PROGRAM.exe [ARGS...]" >&2; exit 2; }
+target=$1
+
+pe_arch=unknown
+pe_sub=unknown
+if [ -f "$target" ]; then
+	read -r pe_arch pe_sub <<EOF
+$(inspect_pe "$target")
+EOF
+fi
+
+# Choose Wine executable.
+wine_bin=
+if [ "$pe_arch" = "arm64" ] && wine_bin=$(find_wine_native); then
+	runner="$wine_bin"
+else
+	if need_x86_wine; then
+		install_win32_stack || exit $?
+	fi
+	wine_bin=$(find_wine_x86 || find_wine_native || true)
+	if [ -z "$wine_bin" ]; then
+		echo "kw-wine: Wine is not installed (run 'winrun --setup' with a network connection)" >&2
+		exit 126
+	fi
+	if [ -x /usr/bin/box64 ] && [ "$(od -An -tx1 -j18 -N1 "$wine_bin" 2>/dev/null | tr -d ' \n')" = "3e" ]; then
+		runner="/usr/bin/box64 $wine_bin"
+	else
+		runner="$wine_bin"
+	fi
+fi
+
+# Sensible defaults for Wine + Box64 under unkernel.
+export WINEPREFIX="${WINEPREFIX:-$HOME/.wine}"
+export WINEDEBUG="${WINEDEBUG:--all}"
+export WINEARCH="${WINEARCH:-win64}"
+export WINEESYNC="${WINEESYNC:-1}"
+export BOX64_NOBANNER="${BOX64_NOBANNER:-1}"
+export BOX64_LOG="${BOX64_LOG:-0}"
+export BOX64_DYNAREC_CALLRET="${BOX64_DYNAREC_CALLRET:-1}"
+export PATH="$path"
+
+# Route GUI Windows programs through wland/Xwayland when no display is set yet.
+want_gui=0
+case "$mode" in
+gui) want_gui=1 ;;
+console) want_gui=0 ;;
+auto) [ "$pe_sub" = "gui" ] && want_gui=1 ;;
+esac
+
+if [ "$want_gui" = 1 ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -x /usr/lib/kw/bin/wland ] && [ -e /dev/kwshm ]; then
+	# shellcheck disable=SC2086
+	exec /usr/lib/kw/bin/wland $runner "$@"
+fi
+
+# shellcheck disable=SC2086
+exec $runner "$@"

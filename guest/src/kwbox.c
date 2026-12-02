@@ -49,14 +49,13 @@
 #endif
 
 typedef int tool_main(int argc, char **argv);
-tool_main kwtty_main, kw9p_main, kwvsock_main, kwshm_main, kwwasi_main, kwcmd_main, kwhotplug_main, vtest_bridge_main;
+tool_main kwtty_main, kw9p_main, kwvsock_main, kwshm_main, kwcmd_main, vtest_bridge_main;
 
 /* kwbox's name for each, and the program's own (argv[0], comm). */
 static const struct { const char *name, *prog; tool_main *main; } tools[] = {
 	{ "tty", "kwtty", kwtty_main }, { "9p", "kw9p", kw9p_main },
 	{ "vsock", "kwvsock", kwvsock_main }, { "shm", "kwshm", kwshm_main },
-	{ "wasi", "kwwasi", kwwasi_main }, { "cmd", "kwcmd", kwcmd_main },
-	{ "hotplug", "kwhotplug", kwhotplug_main },
+	{ "cmd", "kwcmd", kwcmd_main },
 	{ "vtest", "vtest-bridge", vtest_bridge_main },
 };
 
@@ -109,8 +108,6 @@ int main(int argc, char **argv)
 	const char *base = argc ? strrchr(argv[0], '/') : NULL;
 
 	base = base ? base + 1 : argc ? argv[0] : "kwbox";
-	if (argc && !strcmp(argv[0], "/usr/lib/kw/kwwasi"))
-		return kwwasi_main(argc, argv);
 	if (strcmp(base, "kwbox"))
 		return kwcmd_main(argc, argv);
 	for (size_t i = 0; argc >= 2 && i < sizeof(tools) / sizeof(tools[0]); i++) {
@@ -123,6 +120,6 @@ int main(int argc, char **argv)
 	}
 	if (argc >= 2 && !strcmp(argv[1], "growfs"))
 		return growfs_main(argc - 1, argv + 1);
-	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd vtest growfs\n");
+	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm cmd vtest growfs\n");
 	return 2;
 }

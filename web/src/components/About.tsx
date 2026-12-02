@@ -40,18 +40,19 @@ export function AboutInfo() {
 	const distro = useStore((s) => s.distro);
 	return (
 		<div id="about" className="leading-relaxed select-text">
-			<p className="text-muted"><b className="font-semibold text-fg">unkernel</b>: Linux compiled to WebAssembly, running unmodified aarch64 user space in your browser tab.</p>
+			<p className="text-muted"><b className="font-semibold text-fg">unkernel (Win32 Edition)</b>: stripped Linux-on-WebAssembly kernel focused on running Windows (Win32/Win64) programs via Wine + Box64/WoW64 with WebGL2 and WebGPU acceleration.</p>
 			<dl className="mt-4 grid grid-cols-[8ch_1fr] gap-x-4 gap-y-1 tabular-nums">
-				<Row k="source"><A href={REPO}>github.com/pithings/unkernel</A></Row>
+				<Row k="source"><A href={REPO}>github.com/SamG-Coder/unkernel</A></Row>
 				<Row k="kernel">Linux {B.linux || "?"}{B.kernel && <span className="text-faint">, {B.kernel === "local" ? "local build" : <A href={`${REPO}/releases/tag/${B.kernel}`}>{B.kernel}</A>}</span>}</Row>
 				<Row k="distro">{distro ? <>{distro.image || distro.name}<span className="text-faint">, {distro.url}</span></> : "none (base shell)"}</Row>
 				<Row k="commit">{commit ? <A href={`${REPO}/commit/${B.commit}`}>{commit}</A> : "dev"}{B.date && <span className="text-faint">, {day(B.date)}</span>}</Row>
 			</dl>
 			<p className="mt-4 text-[12px] text-muted">
 				Built on <A href="https://kernel.org/">Linux</A>, <A href="https://github.com/joelseverin/linux-wasm">linux-wasm</A>,{" "}
+				<A href="https://www.winehq.org/">Wine</A>, <A href="https://box86.org/">Box64</A>,{" "}
 				<A href="https://gitlab.freedesktop.org/virgl/virglrenderer">virglrenderer</A>, <A href="https://mesa3d.org/">Mesa</A>,{" "}
 				<A href="https://emscripten.org/">Emscripten</A>, <A href="https://github.com/pithings/wland">wland</A>,{" "}
-				<A href="https://wterm.dev/">wterm</A>, <A href="https://alpinelinux.org/">Alpine</A> and <A href="https://www.debian.org/">Debian</A>.
+				<A href="https://wterm.dev/">wterm</A> and <A href="https://www.debian.org/">Debian</A>.
 			</p>
 			<p className="mt-5 border-t border-line pt-3 text-[12px] text-muted">
 				Made with <span className="text-fg" aria-label="love">♥</span> by <A href="https://x.com/_pi0_">Pooya Parsa</A> (<A href="https://github.com/pi0">pi0</A>){" "}

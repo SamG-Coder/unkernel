@@ -69,7 +69,7 @@ const sha256 = (file) => new Promise((resolve, reject) => {
 export async function distrosIndex(dir, bundle) {
 	const names = new Set(readdirSync(dir).filter((f) => /^[a-z0-9]+\.(erofs|ext4)$/.test(f)).map((f) => f.replace(/\.\w+$/, "")));
 	const distros = [];
-	for (const name of [...names].sort((a, b) => (a === "alpine" ? -1 : b === "alpine" ? 1 : a < b ? -1 : a > b ? 1 : 0))) {
+	for (const name of [...names].sort((a, b) => (a === "win32" ? -1 : b === "win32" ? 1 : a < b ? -1 : a > b ? 1 : 0))) {
 		const file = existsSync(path.join(dir, `${name}.erofs`)) ? `${name}.erofs` : `${name}.ext4`;
 		const idFile = path.join(dir, `${name}.id`);
 		if (!existsSync(idFile)) throw new Error(`no ${idFile} (an image built before image ids were recorded: rebuild it with guest/build.sh distro ${name})`);

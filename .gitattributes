@@ -1,0 +1,7 @@
+*.sh text eol=lf
+*.patch text eol=lf
+Dockerfile* text eol=lf
+guest/base/initramfs/** text eol=lf
+guest/base/rootfs/** text eol=lf
+guest/distro/** text eol=lf
+kernel/patches/** text eol=lf

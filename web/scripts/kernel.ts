@@ -95,7 +95,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { smpKernelFromBundle, withoutSmpPatch } from "../../js/core/kpatch.ts";
 
-const REPO = "pithings/unkernel";
+const REPO = "SamG-Coder/unkernel";
 const GITHUB_API = (process.env.KW_GITHUB_API || "https://api.github.com").replace(/\/+$/, "");
 const GITHUB = (process.env.KW_GITHUB || "https://github.com").replace(/\/+$/, "");
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -202,8 +202,8 @@ const mib = (n: number) => `${(n / 1048576).toFixed(1)} MiB`;
 const rel = (f: string) => { const r = path.relative(ROOT, f); return r.startsWith("..") ? f : r || "."; };
 const isFile = async (f: string) => { try { return (await stat(f)).isFile(); } catch { return false; } };
 export const banner = (bytes: Uint8Array) => /Linux version (\S+)/.exec(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1"))?.[1] ?? "";
-/** Debian first (the default), then by name. */
-const byName = (a: { name: string }, b: { name: string }) => (a.name === "debian" ? -1 : b.name === "debian" ? 1 : a.name.localeCompare(b.name));
+/** Win32 first (the default), then by name. */
+const byName = (a: { name: string }, b: { name: string }) => (a.name === "win32" ? -1 : b.name === "win32" ? 1 : a.name.localeCompare(b.name));
 
 /** sha256 of a file, streamed; cached per path, size and mtime (a dev server hashes again after a rebuild). */
 const hashes = new Map<string, { key: string; sum: Promise<string> }>();

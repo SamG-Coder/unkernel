@@ -116,7 +116,7 @@ mkdir -p "$layer"/{data,etc/profile.d,usr/bin,usr/sbin,usr/lib/kw}
 # vtest clients to the host's renderer over kwvsock. binfmt_misc cannot
 # pass a TOOL, so kwwasi has a link of its own (relative: the layer is at
 # / in a distro's root).
-tools=(kwvsock kwshm kwtty kw9p kwwasi kwcmd kwhotplug)
+tools=(kwvsock kwshm kwtty kw9p kwcmd)
 obj="$out/kwbox-obj"
 objs=()
 rm -rf "$obj"
@@ -129,33 +129,14 @@ done
 "${cc_guest[@]}" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$obj/vtest-bridge.o"
 rm -rf "$obj"
 ln -s /kw/layer/usr/bin/kwbox "$stage/usr/bin/kwbox"   # for the base shell
-ln -s ../../bin/kwbox "$layer/usr/lib/kw/kwwasi"
 install_tree "$src/rootfs" "$layer"
 # Guest Vulkan's ICD (vk/icd/build.sh, .agents/vk.md): the Vulkan loader's
-# driver for the SDK's `vk` option, in the layer for the reason vtest-bridge
-# is (its link protocol belongs to the SDK). Its manifest is in the
-# loader's default search path, so a distro's loader (Debian: libvulkan1)
-# finds it with no environment variables. Needs the Vulkan headers on this
-# host; KW_VK=0 leaves it out.
+# driver for the SDK's `vk` option (used by DXVK/vkd3d under Wine).
 if [ "${KW_VK:-1}" != 0 ]; then
 	"$root/vk/icd/build.sh" guest >/dev/null
 	install -m 755 "$build/vk/libvulkan_kw.so" "$layer/usr/lib/kw/libvulkan_kw.so"
 	mkdir -p "$layer/usr/share/vulkan/icd.d"
 	install -m 644 "$build/vk/kw_icd.json" "$layer/usr/share/vulkan/icd.d/kw_icd.json"
-fi
-# Guest VA-API's driver (va/build.sh, .agents/va.md): libva's driver for the
-# SDK's `va` option, in the layer for the same reason. libva names the
-# driver after the DRM device's kernel driver (virtio_gpu), so the layer
-# links that name to it: Debian's libva2 loads it with no environment
-# variables (LIBVA_DRIVER_NAME=kw names it directly). The link shadows
-# mesa-va-drivers' file of that name, which the image does not carry; an
-# installed mesa-va-drivers replaces it. KW_VA=0 leaves it out.
-if [ "${KW_VA:-1}" != 0 ]; then
-	"$root/va/build.sh" guest >/dev/null
-	dri="$layer/usr/lib/aarch64-linux-gnu/dri"
-	mkdir -p "$dri"
-	install -m 755 "$build/va/kw_drv_video.so" "$dri/kw_drv_video.so"
-	ln -s kw_drv_video.so "$dri/virtio_gpu_drv_video.so"
 fi
 ln -s /kw/layer/usr/sbin/kw-overlay "$stage/usr/sbin/kw-overlay"
 ln -s /kw/layer/usr/lib/kw "$stage/usr/lib/kw"
@@ -171,7 +152,7 @@ echo "base id: base-$id"
 tstage="$out/base-test-root"
 rm -rf "$tstage"
 mkdir -p "$tstage/usr/bin"
-for t in kwtest kwbench kwrec kwcap; do
+for t in kwtest kwbench kwrec; do
 	"${cc_guest[@]}" -o "$tstage/usr/bin/$t" "$guest/src/test/$t.c"
 done
 "$zig" cc -target aarch64-linux-none -mcpu=generic -nostdlib -ffreestanding -static -O2 \

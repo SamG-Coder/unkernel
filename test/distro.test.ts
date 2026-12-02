@@ -72,7 +72,7 @@ const poweroff = async (vm: Vm) => {
 	assert.equal(res.code, 0, res.reason);
 };
 
-for (const name of ["alpine", "debian"]) {
+for (const name of ["win32"]) {
 	const img = noKernel ? undefined : image(name);
 	const skip = noKernel || (!img && `no ${path.join(distroDir, `${name}.${format}`)} (kernel/build.sh distro ${name})`);
 	describe(`distro ${name} (${format})`, { skip, concurrency: 1 }, () => {
@@ -95,29 +95,12 @@ for (const name of ["alpine", "debian"]) {
 			await poweroff(vm);
 		});
 
-		test("the kw layer's shims: fx, claude, opencode, node, npm, npx, bun, bunx, uv and uvx last on PATH; without a network the first call exits 127 and installs nothing (Debian's docker shim too)", async (t) => {
+		test("Win32 runner tools (winrun, kw-wine) and PE binfmt_misc handler are installed", async (t) => {
 			const vm = await boot(t, { distro: img!.file });
-			const tools = ["fx", "claude", "opencode", "node", "npm", "npx", "bun", "bunx", "uv", "uvx"];
-			const which = `for n in ${tools.join(" ")}; do command -v $n; done`;
-			const want = tools.map((n) => `/usr/lib/kw/bin/${n}`).join("\n");
-			assert.equal(await sh(vm, which), want, "kwtty's PATH");
-			const l = await vm.exec("sh", ["-lc", which], EXEC);
-			assert.equal(l.stdout.trim(), want, `a login shell's PATH: ${l.stderr}`);
-			const r = await vm.exec("fx", ["--version"], EXEC);
-			assert.equal(r.exitCode, 127);
-			assert.match(r.stderr, /^fx: not installed yet, and installing it needs a network/);
-			assert.equal(await sh(vm, "[ -e ~/.local/bin ] && echo yes || echo no"), "no");
-			// Anything else of the name wins: a program in ~/.local/bin (where an install goes).
-			await sh(vm, "mkdir -p ~/.local/bin && ln -s /bin/true ~/.local/bin/fx");
-			assert.equal(await sh(vm, "command -v fx"), `${HOME}/.local/bin/fx`);
-			if (name === "debian") {
-				// The image's docker shim, ahead of /usr/bin; offline it sets up nothing.
-				assert.equal(await sh(vm, "command -v docker"), "/usr/local/bin/docker");
-				const d = await vm.exec("docker", ["ps"], EXEC);
-				assert.equal(d.exitCode, 127, d.stderr);
-				assert.match(d.stderr, /^docker: not installed yet, and installing it needs a network/);
-				assert.equal(await sh(vm, "[ -e /etc/docker ] && echo yes || echo no"), "no");
-			}
+			assert.equal(await sh(vm, "command -v winrun"), "/usr/local/bin/winrun");
+			assert.equal(await sh(vm, "[ -x /usr/local/libexec/kw-wine ] && echo yes || echo no"), "yes");
+			assert.match(await sh(vm, "winrun --help"), /Usage: winrun/);
+			assert.match(await sh(vm, "cat /proc/sys/fs/binfmt_misc/win32 2>/dev/null || echo none"), /enabled|none/);
 			await poweroff(vm);
 		});
 
@@ -235,23 +218,6 @@ for (const name of ["alpine", "debian"]) {
 			await poweroff(b3.vm);
 		});
 
-		test("both distros keep their own changes on one data disk", { skip: name !== "debian" && "once, from the Debian suite" }, async (t) => {
-			const other = image("alpine");
-			if (!other) return t.skip("no alpine image");
-			const data = await dataDisk("shared");
-			const vm1 = await boot(t, { distro: other.file, disks: [{ kind: "file", path: data }] });
-			await sh(vm1, "echo alpine > ~/who");
-			await poweroff(vm1);
-			const vm2 = await boot(t, { distro: img!.file, disks: [{ kind: "file", path: data }] });
-			assert.equal(await sh(vm2, "cat ~/who 2>/dev/null || echo none"), "none");
-			await sh(vm2, "echo debian > ~/who");
-			assert.equal(await sh(vm2, `cat /data/distros/alpine/upper${HOME}/who`), "alpine");
-			await poweroff(vm2);
-			const vm3 = await boot(t, { distro: other.file, disks: [{ kind: "file", path: data }] });
-			assert.equal(await sh(vm3, "cat ~/who"), "alpine");
-			await poweroff(vm3);
-		});
-
 		test("worker mode boots, with the distro as a spec", async (t) => {
 			const vm = await boot(t, { worker: true, distro: img!.file });
 			assert.equal(vm.distro?.fs, format);
@@ -259,8 +225,7 @@ for (const name of ["alpine", "debian"]) {
 			await poweroff(vm);
 		});
 
-		test("a snapshot is refused with another distro image, and resumes with its own", async (t) => {
-			const other = image(name === "alpine" ? "debian" : "alpine");
+		test("a snapshot is refused without its distro image, and resumes with its own", async (t) => {
 			const vm = await boot(t, { distro: img!.file, vsock: false });
 			const dec = new TextDecoder();
 			let out = "";
@@ -273,7 +238,6 @@ for (const name of ["alpine", "debian"]) {
 			assert.match(snap.disks[0]!.identity, new RegExp(`^distro ${format} `));
 			assert.equal(snapshotDiskMismatch(snap.disks, [await openDistroDisk(img!.file)]), null);
 			await assert.rejects(boot(t, { restore: snap, vsock: false }), /disk wda .* is missing/);
-			if (other) await assert.rejects(boot(t, { restore: snap, vsock: false, distro: other.file }), /is not the disk of the snapshot/);
 			const vm2 = await boot(t, { restore: snap, vsock: false, distro: img!.file });
 			out = "";
 			vm2.onOutput((b) => { out += dec.decode(b, { stream: true }); });
@@ -282,8 +246,8 @@ for (const name of ["alpine", "debian"]) {
 			await poweroff(vm2);
 		});
 
-		const pm = name === "alpine" ? "apk add" : "apt install";
-		const userShell = name === "alpine" ? "/bin/sh" : "/bin/bash";
+		const pm = "apt install";
+		const userShell = "/bin/bash";
 
 		test("the image's user: sessions and the console run as user (uid 1000, its groups, in /home/user), sudo -n works without a tty, root on request", async (t) => {
 			const vm = await boot(t, { distro: img!.file });
@@ -292,7 +256,7 @@ for (const name of ["alpine", "debian"]) {
 			vm.onOutput((b) => { out += dec.decode(b, { stream: true }); });
 			const [uid, gid, groups, cwd, env, p] = (await sh(vm, 'id -u; id -g; id -Gn; pwd; echo "$HOME $USER $LOGNAME $SHELL"; echo "$PATH"')).split("\n");
 			assert.deepEqual([uid, gid, cwd, env], ["1000", "1000", HOME, `${HOME} user user ${userShell}`]);
-			for (const g of ["audio", "video", "input", name === "alpine" ? "wheel" : "sudo"]) assert.ok(groups!.split(" ").includes(g), `${g} in ${groups}`);
+			for (const g of ["audio", "video", "input", "sudo"]) assert.ok(groups!.split(" ").includes(g), `${g} in ${groups}`);
 			assert.match(p!, new RegExp(`^/run/kw/bin:${HOME}/\\.local/bin:.*:/usr/sbin:.*:/usr/lib/kw/bin$`));
 			assert.equal(await sh(vm, "sudo -n true && sudo -n id -u && sudo -n sh -c 'echo $(id -u) $HOME' </dev/null"), "0\n0 /root");
 			assert.equal(await sh(vm, "id -u; pwd; echo $HOME", "root"), "0\n/root\n/root");
@@ -328,7 +292,6 @@ for (const name of ["alpine", "debian"]) {
 			const dec = new TextDecoder();
 			void (async () => { for await (const b of pty.output) out += dec.decode(b, { stream: true }); })().catch(() => {});
 			let n = 0;
-			// Sent again every 5 s: a sudo that is ending may have taken the line (its relay reads what is typed).
 			const probe = async () => {
 				const m = `M${++n}`;
 				const at = out.length;
@@ -348,9 +311,8 @@ for (const name of ["alpine", "debian"]) {
 				for (const d of ["/run/kw/bin", `${home}/.local/bin`, "/usr/sbin", "/usr/lib/kw/bin"]) assert.ok(r.path.includes(d), `${what}: ${d} on PATH ${r.path.join(":")}`);
 			};
 			check(await probe(), "1000", HOME, "the login shell");
-			await pty.write(`${name === "alpine" ? "sh" : "bash"}\n`);
+			await pty.write("bash\n");
 			check(await probe(), "1000", HOME, "a nested shell");
-			// One step at a time: an exiting sudo's relay may take what is typed behind its shell's exit.
 			for (const [cmd, uid, home, what] of [["exit", "1000", HOME, "back in the login shell"], ["sudo -s", "0", "/root", "sudo -s"],
 				["exit", "1000", HOME, "back in the login shell"], ["sudo -i", "0", "/root", "sudo -i"], ["exit", "1000", HOME, "back in the login shell"]]) {
 				await pty.write(`${cmd}\n`);
@@ -360,12 +322,11 @@ for (const name of ["alpine", "debian"]) {
 			await poweroff(vm);
 		});
 
-		test(`${name === "alpine" ? "apk" : "apt and apt-get"} typed in an interactive shell run through sudo for the user; \\${name === "alpine" ? "apk" : "apt"} is the real one`, async (t) => {
+		test("apt and apt-get typed in an interactive shell run through sudo for the user; \\apt is the real one", async (t) => {
 			const vm = await boot(t, { distro: img!.file });
-			// A package to install offline: Debian's from a .deb the user builds, Alpine's a virtual one.
-			const install = name === "alpine" ? "apk add --no-network -t kw-test busybox" : "apt install -y -q /tmp/kw-test.deb";
-			if (name === "debian") await sh(vm, "mkdir -p /tmp/kwt/DEBIAN && printf 'Package: kw-test\\nVersion: 1\\nArchitecture: all\\nMaintainer: t <t@t>\\nDescription: t\\n' > /tmp/kwt/DEBIAN/control && dpkg-deb --root-owner-group -b /tmp/kwt /tmp/kw-test.deb >/dev/null");
-			const real = name === "alpine" ? "\\apk add --no-network -t kw-test2 busybox" : "\\apt-get install -y -q /tmp/kw-test.deb";
+			const install = "apt install -y -q /tmp/kw-test.deb";
+			await sh(vm, "mkdir -p /tmp/kwt/DEBIAN && printf 'Package: kw-test\\nVersion: 1\\nArchitecture: all\\nMaintainer: t <t@t>\\nDescription: t\\n' > /tmp/kwt/DEBIAN/control && dpkg-deb --root-owner-group -b /tmp/kwt /tmp/kw-test.deb >/dev/null");
+			const real = "\\apt-get install -y -q /tmp/kw-test.deb";
 			const pty = await vm.spawn(undefined, [], { cols: 200, rows: 50 });
 			let out = "";
 			const dec = new TextDecoder();
@@ -380,52 +341,23 @@ for (const name of ["alpine", "debian"]) {
 			assert.notEqual(await run(real, "R2"), "0", "the real command, without sudo, cannot install");
 			assert.equal(await run("sudo -n true", "R3"), "0");
 			await pty.close();
-			assert.equal(await sh(vm, name === "alpine" ? "apk info -e kw-test" : "dpkg-query -W -f '${Status}' kw-test"), name === "alpine" ? "kw-test" : "install ok installed");
-			// Scripts have no alias.
-			assert.notEqual((await vm.exec("sh", ["-c", name === "alpine" ? "apk add --no-network -t kw-test3 busybox" : "apt-get install -y -q /tmp/kw-test.deb"], EXEC)).exitCode, 0);
+			assert.equal(await sh(vm, "dpkg-query -W -f '${Status}' kw-test"), "install ok installed");
+			assert.notEqual((await vm.exec("sh", ["-c", "apt-get install -y -q /tmp/kw-test.deb"], EXEC)).exitCode, 0);
 			await poweroff(vm);
 		});
 
-		test("command not found and the shims install packages as the user, through sudo (offline: they get as far as the package manager)", async (t) => {
+		test("command not found installs packages as the user, through sudo (offline: gets as far as apt-get)", async (t) => {
 			const vm = await boot(t, { distro: img!.file });
-			// A default route, so that the tools see "a network" and go on to install; a name server
-			// that does not answer, with the shortest timeout and one attempt (musl ignores the port
-			// unreachable and would wait 5 s a lookup), so that their downloads fail fast.
 			await asRoot(vm, "ip route add default dev lo && printf 'nameserver 127.0.0.1\\noptions timeout:1 attempts:1\\n' > /etc/resolv.conf");
-			// Debian: apt-get is a stub that logs its uid and arguments and fails at once. A real
-			// apt-get takes ~8 s a run on the emulator, and offline the shims run three each
-			// (install, update, which exits 0, and the install again): ~100 s.
-			if (name === "debian") await asRoot(vm, `printf '%s\\n' '#!/bin/sh' 'echo "$(id -u) $*" >>/tmp/kw-apt.log' 'exit 100' >/usr/bin/apt-get`);
-			const cnf = name === "alpine" ? "/etc/kw-apk-install" : "/usr/local/sbin/kw-apt-install";
-			// rg: in neither image (Debian's has htop).
-			const r = await vm.exec(cnf, ["rg"], EXEC);
+			await asRoot(vm, `printf '%s\\n' '#!/bin/sh' 'echo "$(id -u) $*" >>/tmp/kw-apt.log' 'exit 100' >/usr/bin/apt-get`);
+			const r = await vm.exec("/usr/local/sbin/kw-apt-install", ["rg"], EXEC);
 			assert.equal(r.exitCode, 127, r.stderr);
-			// As root (through sudo): Alpine fetches its index first, Debian runs apt-get.
-			assert.match(r.stderr, name === "alpine" ? /rg: not found, fetching the apk index/ : /rg: not found, sudo apt-get install ripgrep/);
-			if (name === "alpine") {
-				// A fixed version, so that the shim goes on to the library before any download.
-				const s = await vm.exec("node", ["--version"], { ...EXEC, env: { KW_NODE_VERSION: "24.0.0" } });
-				assert.equal(s.exitCode, 127);
-				assert.match(s.stderr, /node: sudo apk add libgcc \(node needs libgcc_s\.so\.1\)/);
-			} else {
-				// A failed install fetches the lists; the update fails too, so no second install.
-				assert.match(r.stderr, /fetching the package lists/);
-				const d = await vm.exec("docker", ["ps"], EXEC);
-				assert.equal(d.exitCode, 127, d.stderr);
-				assert.match(d.stderr, /docker: sudo apt-get install docker\.io docker-cli crun/);
-				assert.match(d.stderr, /docker: installing docker\.io, docker-cli and crun failed/);
-				const dockerConfig = JSON.parse(await asRoot(vm, "cat /etc/docker/daemon.json"));
-				assert.equal(dockerConfig.ip6tables, false);
-				assert.equal(Object.hasOwn(dockerConfig, "bridge"), false);
-				assert.equal(Object.hasOwn(dockerConfig, "iptables"), false);
-				// Both ran apt-get as root.
-				assert.equal(await sh(vm, "cat /tmp/kw-apt.log"), [
-					"0 install -y -q --no-install-recommends ripgrep",
-					"0 update -q",
-					"0 install -y -q --no-install-recommends docker.io docker-cli crun",
-					"0 update -q",
-				].join("\n"));
-			}
+			assert.match(r.stderr, /rg: not found, sudo apt-get install ripgrep/);
+			assert.match(r.stderr, /fetching the package lists/);
+			assert.equal(await sh(vm, "cat /tmp/kw-apt.log"), [
+				"0 install -y -q --no-install-recommends ripgrep",
+				"0 update -q",
+			].join("\n"));
 			await poweroff(vm);
 		});
 

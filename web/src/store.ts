@@ -7,7 +7,6 @@
 // terminals' state is termtabs.ts's, the windows' wm.ts's.
 import { useSyncExternalStore } from "react";
 import type { KWError } from "./kw.ts";
-import type { TailscaleExitNodeStatus, TailscaleExitStatus, TailscaleState } from "./sdk.ts";
 
 export type State = "checking" | "loading" | "booting" | "running" | "halted" | "error";
 export type CheckResult = "pass" | "fail" | "warn" | "info";
@@ -17,7 +16,7 @@ export type CheckResult = "pass" | "fail" | "warn" | "info";
  * status, env, log and errors. guest, the old dialog's Guest tab, is an alias of storage.
  */
 export type Tab = "status" | "env" | "log" | "errors" | "keys" | "guest"
-	| "boot" | "distro" | "storage" | "network" | "display" | "serial" | "bluetooth" | "usb" | "desktop" | "session" | "about";
+	| "boot" | "distro" | "storage" | "network" | "display" | "desktop" | "session" | "about";
 
 export interface Check { id: string; label: string; r: CheckResult; value: string; note: string }
 
@@ -194,43 +193,6 @@ export interface UiState {
 	launcher: boolean;
 	/** The Options as chosen (components/Options.tsx), read by nextSettings(). */
 	options: Options;
-	/** The guest's Tailscale node (tailscale.ts), shown in Settings, Network. */
-	tailscale: TailscaleView;
-}
-
-/**
- * The Tailscale node as Settings shows it (tailscale.ts, from the client's
- * status events). `state`: "off" (not this load), "blocked" (the option is
- * on but config.ts tailscaleWhy says why not), "ask" (the page's URL asks to
- * turn it on or change its server: off this boot until the user accepts,
- * `askServer`), "loading" (its module loads
- * or the kernel is being made), "failed" (it did not start: `error`), or the
- * client's own state ("needs-login" with `authURL`, "running"...).
- */
-export interface TailscaleView {
-	state: "off" | "blocked" | "ask" | "loading" | "failed" | TailscaleState;
-	/** With "ask": the login server the URL names. */
-	askServer?: string;
-	/** The interactive login's URL, while it waits for the user. */
-	authURL?: string;
-	/** The node's MagicDNS name, its addresses (IPv4 first), its home DERP region's name and the peers (online ones). */
-	name: string;
-	addresses: string[];
-	relay: string;
-	peers: number;
-	online: number;
-	/** The tailnet's other devices, by name: the IPv4 address, whether control says it is online (null: not said), the routes it offers beyond its addresses and whether it offers itself as an exit node. */
-	devices: { id: number; name: string; address: string; online: boolean | null; routes: string[]; exitNode: boolean }[];
-	/** The login server's name (Tailscale, or the host of ?tsserver=). */
-	server: string;
-	/** Why it is blocked or failed, or the last error control or DERP reported. */
-	error?: string;
-	/** A node identity is saved in this browser for this load's login server (tailscale.ts). */
-	saved: boolean;
-	/** The peers that offer themselves as exit nodes (offline ones too), by name; [] before the first netmap. */
-	exitNodes: TailscaleExitNodeStatus[];
-	/** The running node's exit node: the choice, the peer it names and whether it is usable (else why not); null with none chosen or no node. */
-	exitNode: TailscaleExitStatus | null;
 }
 
 export interface Options {
@@ -243,8 +205,6 @@ export interface Options {
 	sound: "on" | "off";
 	/** Microphone (?mic=0: off), with the sound card. */
 	mic: "on" | "off";
-	/** Camera (?cam=0: off). */
-	cam: "on" | "off";
 	append: string;
 	data: "on" | "off";
 	/** The data disk's size in GiB (?datasize=; config.ts dataSizeCap()). */
@@ -259,23 +219,10 @@ export interface Options {
 	autosuspend: string;
 	/** Ask before closing (?askleave=0: off). */
 	askleave: "on" | "off";
-	/** Guest GL (?gl=), Debian only; on by default where the display is. */
+	/** Guest GL (?gl=), Win32/Debian; on by default where the display is. */
 	gl: "on" | "off";
-	/** Guest Vulkan (?vk=), Debian only; on by default where WebGPU is. */
+	/** Guest Vulkan (?vk=), Win32/Debian; on by default where WebGPU is. */
 	vk: "on" | "off";
-	/** Tailscale (?tailscale=1), off by default; its login server, that server's key and the node's host name (?tsserver=, ?tsserverkey=, ?tshost=). */
-	tailscale: "on" | "off";
-	tsserver: string;
-	tsserverkey: string;
-	tshost: string;
-	/** A new Tailscale auth key typed in Settings ("": keep the saved one, if any). Not a setting: Reboot saves it in localStorage (tailscale.ts), never in the URL. */
-	tsauthkey: string;
-	/**
-	 * The Tailscale exit node ("": none): a peer's MagicDNS name, host name or 100.x address. Not a
-	 * setting: kept in localStorage per login server (tailscale.ts), applied at once to a node of this
-	 * load's server, else saved by Reboot for the server chosen.
-	 */
-	tsexit: string;
 }
 
 type Listener = () => void;

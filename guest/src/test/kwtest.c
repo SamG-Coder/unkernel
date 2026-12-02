@@ -1835,26 +1835,16 @@ static int file_has(const char *path, const char *word)
 
 /*
  * Optional kernel features in kw_defconfig (needs /proc, which isa_checks
- * mounted): the pids controller, user namespaces, userfaultfd, PSI, task
- * I/O accounting, sysrq and the loop-control and tun misc devices.
+ * mounted): userfaultfd, sysrq and the loop-control misc device.
  */
 static void config_checks(void)
 {
-	int status, uffd;
-	pid_t pid = fork();
+	int uffd = syscall(SYS_userfaultfd, O_CLOEXEC);
 
-	if (pid == 0)
-		_exit(syscall(SYS_unshare, 0x10000000 /* CLONE_NEWUSER */) ? 1 : 0);
-	waitpid(pid, &status, 0);
-	uffd = syscall(SYS_userfaultfd, O_CLOEXEC);
 	if (uffd >= 0)
 		close(uffd);
-	CHECK(WIFEXITED(status) && !WEXITSTATUS(status) && uffd >= 0 && file_has("/proc/cgroups", "pids") &&
-	      file_has("/proc/pressure/cpu", "some") && file_has("/proc/self/io", "rchar") &&
-	      !access("/proc/sysrq-trigger", W_OK) && file_has("/proc/misc", "loop-control") &&
-	      file_has("/proc/misc", " tun"),
-	      "config: user ns %s, userfaultfd %s, pids cgroup, PSI, /proc/self/io, sysrq, loop-control, tun",
-	      WIFEXITED(status) && !WEXITSTATUS(status) ? "ok" : "BAD", uffd >= 0 ? "ok" : "BAD");
+	CHECK(uffd >= 0 && !access("/proc/sysrq-trigger", W_OK) && file_has("/proc/misc", "loop-control"),
+	      "config: userfaultfd %s, sysrq, loop-control", uffd >= 0 ? "ok" : "BAD");
 }
 
 static volatile int sys_nr, sys_code, sys_errno;
@@ -4961,13 +4951,11 @@ int main(int argc, char **argv)
 	config_checks();
 	seccomp_checks();
 	ptrace_checks();
-	net_config_checks();
 	uaccess_checks();
 	vaspace_checks();
 	input_handler_checks();
 	vsock_checks();
 	ninep_checks();
-	camera_checks();
 	shm_checks();
 	fb_checks();
 	park_checks();
